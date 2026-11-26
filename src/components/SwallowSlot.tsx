@@ -404,10 +404,6 @@ export function SwallowSlot({ id, assignedId, data, onAssign, onError, isVisible
     return () => cancelAnimationFrame(raf);
   }, [isTucked, reportCutout]);
 
-  /* (제거됨) 호버 드러남 전환 중 구멍을 따라가게 하던 추적기 — 자동 숨김 자체를
-     폐기해서 필요 없어졌다. swallow된 VM 위에서는 DOM이 마우스를 못 받아
-     pointerenter/leave가 애초에 안 온다는 것도 같이 확인됐다. */
-
   // Sync bounds on resize or scroll — single ResizeObserver, single set of listeners
   useEffect(() => {
     if (!isSwallowed || isActuallyHidden) return;

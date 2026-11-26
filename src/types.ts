@@ -53,14 +53,6 @@ export interface SystemStats {
   net_history: number[];
 }
 
-export interface VmCheckpoint {
-  name: string;
-  vm_name: string;
-  creation_time: string;
-  checkpoint_type: string;
-  parent_checkpoint?: string;
-}
-
 export interface VmSwitch {
   name: string;
   switch_type: string;

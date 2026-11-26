@@ -1,5 +1,5 @@
 import { invoke as tauriInvoke } from "@tauri-apps/api/core";
-import { DashboardData, SystemStats, VmSnapshot, VmCheckpoint, VmSwitch, VmNetworkAdapter, VmDiskEntry, HyperVEvent, RdpLink } from "@/types";
+import { DashboardData, SystemStats, VmSnapshot, VmSwitch, VmNetworkAdapter, VmDiskEntry, HyperVEvent, RdpLink } from "@/types";
 
 // Helper to provide mock data in non-Tauri environments (like the browser subagent)
 // 브라우저 모드(Tauri 밖) 전용 데모 데이터. Store 스크린샷도 이걸로 찍으므로 이름·주소는
@@ -85,16 +85,14 @@ async function invoke<T>(command: string, args: any = {}): Promise<T> {
       { vm_name: "WIN11-TEST", switch_name: "Default Switch" },
       { vm_name: "LEGACY-ERP", switch_name: "Internal-Lab" },
     ] as any;
-    if (command === "list_snapshots" || command === "get_vm_checkpoints") {
-      const vm = args.vmName ?? args.name ?? "";
+    if (command === "list_snapshots") {
+      const vm = args.vmName ?? "";
       const n = getMockDashboardData().vms.find(v => v.name === vm)?.checkpoint_count ?? 0;
       const labels = demoKo ? ["배포 전", "패치 적용 전", "설정 변경 전", "초기 구성"] : ["before deploy", "before patch", "before config change", "initial setup"];
       return Array.from({ length: n }, (_, i) => {
         const time = `2026-09-${String(26 - i * 3).padStart(2, "0")} 1${i}:30`;
         const name = `${vm} - ${labels[i % labels.length]}`;
-        return command === "list_snapshots"
-          ? { id: `${vm}-${i}`, name, vm_name: vm, creation_time: time, snapshot_type: "Standard" }
-          : { name, vm_name: vm, creation_time: time, checkpoint_type: "Standard" };
+        return { id: `${vm}-${i}`, name, vm_name: vm, creation_time: time, snapshot_type: "Standard" };
       }) as any;
     }
     if (command === "get_hyper_v_events") return [
@@ -188,10 +186,6 @@ export const api = {
   setVmTags: (vmName: string, tags: string[]) => invoke<void>("set_vm_tags", { vmName, tags }),
   setRemoteHostTags: (id: string, tags: string[]) => invoke<void>("set_remote_host_tags", { id, tags }),
 
-  getVmCheckpoints: (name: string) => invoke<VmCheckpoint[]>("get_vm_checkpoints", { name }),
-  checkpointVm: (name: string, snapshotName: string) => invoke<void>("checkpoint_vm", { name, snapshotName }),
-  restoreVmCheckpoint: (vmName: string, checkpointName: string) => invoke<void>("restore_vm_checkpoint", { vmName, checkpointName }),
-  deleteVmCheckpoint: (vmName: string, checkpointName: string) => invoke<void>("delete_vm_checkpoint", { vmName, checkpointName }),
   getVmDiskInfo: (name: string) => invoke<VmDiskEntry[]>("get_vm_disk_info", { name }),
   compactVmDisk: (name: string) => invoke<number>("compact_vm_disk", { name }),
   convertVmDiskToDynamic: (name: string) => invoke<number>("convert_vm_disk_to_dynamic", { name }),

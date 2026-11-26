@@ -1256,13 +1256,8 @@ pub fn swallow(slot_id: &str, target_pid: u32, parent_hwnd: HWND, app_handle: Ap
                 // (e.g. UIPI blocked it). chain already recorded this hwnd, so a
                 // failed candidate won't be retried; the hunt just keeps polling
                 // for another one until the deadline.
-                // perform_swallow currently always returns Ok — its GetParent-based
-                // failure detection was reverted (false-positived on real mstsc/
-                // vmconnect windows, see the note at its SetParent call). The
-                // Result plumbing and match below are kept because the generation/
-                // claim-set logic around it (V5/V6 fixes) still needs the call
-                // site structure. Err is now returned for one case: UIPI denial
-                // ("access-denied", higher-integrity window) — see the match below.
+                // Err only for UIPI denial ("access-denied", higher-integrity
+                // window); the old GetParent-based check was reverted (false positives).
                 let swallow_result = perform_swallow(&s_id, h_wrap, actual_parent, app.clone(), bounds);
                 lock_claimed().remove(&(h.0 as isize));
 
@@ -1587,11 +1582,10 @@ fn perform_swallow(slot_id: &str, child_h: SendHWND, actual_parent_h: SendHWND, 
         if vr.left > 0 && vr.left <= 20 {
             offset_x = vr.left;
         }
-        let pid = frame_pid;
         #[cfg(debug_assertions)]
-        dump_owned_top_level_windows(pid, child_hwnd);
-        hide_vmconnect_bbar(pid);
-        vmconnect_pid = Some(pid);
+        dump_owned_top_level_windows(frame_pid, child_hwnd);
+        hide_vmconnect_bbar(frame_pid);
+        vmconnect_pid = Some(frame_pid);
     }
 
     // RDP (mstsc): offset stays 0. The connection bar is a fullscreen-only element and

@@ -118,35 +118,23 @@ pub fn load_hosts(app: &AppHandle) -> Vec<RemoteHost> {
     read_json_or_quarantine(&get_hosts_file_path(app))
 }
 
+/// Smart Filter: only manual hosts or user-modified detected ones are saved, so
+/// registry-detected hosts don't pile up as 'zombie' data.
+fn should_persist(h: &RemoteHost) -> bool {
+    h.is_hidden
+        || !h.is_detected
+        || h.memo.is_some()
+        || h.tags.as_ref().is_some_and(|t| !t.is_empty())
+        || match h.protocol.as_str() {
+            "HORIZON" => h.name != format!("VDI: {}", h.host),
+            _ => h.name != h.host, // RDP default name is just host address
+        }
+}
+
 pub fn save_hosts(app: &AppHandle, hosts: &[RemoteHost]) -> Result<(), String> {
     let path = get_hosts_file_path(app);
 
-    // Smart Filter: Only save manual hosts or those with non-default names
-    // This allows us to persist custom names without keeping 'zombie' registry data
-    let manual_hosts: Vec<RemoteHost> = hosts
-        .iter()
-        .filter(|h| {
-            if h.is_hidden {
-                return true;
-            } // Always persist hidden state
-            if !h.is_detected {
-                return true;
-            }
-            // Always persist hosts with user-entered memo or tags
-            if h.memo.is_some() {
-                return true;
-            }
-            if h.tags.as_ref().is_some_and(|t| !t.is_empty()) {
-                return true;
-            }
-            match h.protocol.as_str() {
-                "HORIZON" => h.name != format!("VDI: {}", h.host),
-                _ => h.name != h.host, // RDP default name is just host address
-            }
-        })
-        .cloned()
-        .collect();
-
+    let manual_hosts: Vec<RemoteHost> = hosts.iter().filter(|h| should_persist(h)).cloned().collect();
     let json = serde_json::to_string_pretty(&manual_hosts)
         .map_err(|e| format!("Serialization error: {}", e))?;
     write_atomic(&path, &json)
@@ -230,20 +218,7 @@ mod tests {
             tags: None,
         });
 
-        // 필터링 시뮬레이션
-        let filtered: Vec<RemoteHost> = hosts
-            .iter()
-            .filter(|h| {
-                if h.is_hidden {
-                    return true;
-                }
-                if !h.is_detected {
-                    return true;
-                }
-                false // 기본 감지 호스트는 제외
-            })
-            .cloned()
-            .collect();
+        let filtered: Vec<RemoteHost> = hosts.into_iter().filter(should_persist).collect();
 
         assert_eq!(
             filtered.len(),

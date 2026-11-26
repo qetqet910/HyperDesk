@@ -1149,29 +1149,27 @@ pub async fn get_dashboard(app: AppHandle) -> Result<DashboardData, String> {
     }
 
     // Fold in the RDP registry scan — never overrides an existing HORIZON classification.
-    {
-        for host in rdp_detected {
-            if let Some(existing) = remote_hosts.iter_mut().find(|h| h.host == host) {
-                // Same reasoning as the VDI loop above — leaving this out of a
-                // manual entry's re-detection is what keeps its is_detected:
-                // false from being clobbered every poll.
-                if existing.protocol.is_empty() { existing.protocol = "RDP".to_string(); }
-            } else {
-                remote_hosts.push(RemoteHost {
-                    id: format!("detected-{}", host),
-                    name: host.clone(),
-                    host: host.clone(),
-                    username: None,
-                    protocol: "RDP".to_string(),
-                    is_detected: true,
-                    status: Some("Detected".to_string()),
-                    latency: None,
-                    load: None,
-                    is_hidden: false,
-                    memo: None,
-                    tags: None,
-                });
-            }
+    for host in rdp_detected {
+        if let Some(existing) = remote_hosts.iter_mut().find(|h| h.host == host) {
+            // Same reasoning as the VDI loop above — leaving this out of a
+            // manual entry's re-detection is what keeps its is_detected:
+            // false from being clobbered every poll.
+            if existing.protocol.is_empty() { existing.protocol = "RDP".to_string(); }
+        } else {
+            remote_hosts.push(RemoteHost {
+                id: format!("detected-{}", host),
+                name: host.clone(),
+                host: host.clone(),
+                username: None,
+                protocol: "RDP".to_string(),
+                is_detected: true,
+                status: Some("Detected".to_string()),
+                latency: None,
+                load: None,
+                is_hidden: false,
+                memo: None,
+                tags: None,
+            });
         }
     }
 
@@ -2248,102 +2246,6 @@ pub async fn get_hyper_v_events(max_events: Option<u32>) -> Result<Vec<crate::mo
     }).collect())
 }
 
-#[tauri::command]
-pub async fn get_vm_checkpoints(name: String) -> Result<Vec<crate::models::VmCheckpoint>, String> {
-    let script = format!(r#"
-        {}
-        $snaps = Get-VMSnapshot -VM $vm -ErrorAction SilentlyContinue
-        if (!$snaps) {{ '[]'; return }}
-        $result = $snaps | ForEach-Object {{
-            New-Object PSObject -Property @{{
-                Name = $_.Name
-                VMName = $_.VMName
-                CreationTime = $_.CreationTime.ToString('yyyy-MM-dd HH:mm:ss')
-                CheckpointType = "$($_.SnapshotType)"
-                ParentCheckpointName = if ($_.ParentSnapshotName) {{ $_.ParentSnapshotName }} else {{ '' }}
-            }}
-        }}
-        ConvertTo-Json -InputObject @($result) -Depth 3 -Compress
-    "#, ps_select_vm(&name));
-
-    let json = tokio::task::spawn_blocking(move || run_powershell_warm(&script))
-        .await
-        .map(|r| r.unwrap_or_else(|_| "[]".to_string()))
-        .unwrap_or_else(|_| "[]".to_string());
-    if json.is_empty() || json == "null" || json == "[]" {
-        return Ok(vec![]);
-    }
-
-    #[derive(serde::Deserialize)]
-    #[serde(rename_all = "PascalCase")]
-    struct Raw {
-        name: String,
-        #[serde(rename = "VMName")]
-        vm_name: String,
-        creation_time: String,
-        checkpoint_type: String,
-        parent_checkpoint_name: String,
-    }
-
-    let raw: Vec<Raw> = if json.trim_start().starts_with('[') {
-        serde_json::from_str(&json).unwrap_or_default()
-    } else {
-        match serde_json::from_str::<Raw>(&json) {
-            Ok(s) => vec![s],
-            Err(_) => return Ok(vec![]),
-        }
-    };
-
-    Ok(raw.into_iter().map(|r| crate::models::VmCheckpoint {
-        name: r.name,
-        vm_name: r.vm_name,
-        creation_time: r.creation_time,
-        checkpoint_type: r.checkpoint_type,
-        parent_checkpoint: if r.parent_checkpoint_name.is_empty() { None } else { Some(r.parent_checkpoint_name) },
-    }).collect())
-}
-
-#[tauri::command]
-pub async fn checkpoint_vm(name: String, snapshot_name: String) -> Result<(), String> {
-    let script = format!(
-        "{}Checkpoint-VM -VM $vm -SnapshotName '{}'",
-        ps_select_vm(&name),
-        ps_escape(&snapshot_name)
-    );
-    let before = worker_snapshot_count(&name).await;
-    run_powershell(&script)?;
-    wait_snapshot_added(&name, before).await;
-    Ok(())
-}
-
-#[tauri::command]
-pub async fn restore_vm_checkpoint(vm_name: String, checkpoint_name: String) -> Result<(), String> {
-    let script = format!(r#"
-        {}
-        {}
-        if ($vm.State -eq 'Running') {{
-            Hyper-V\Stop-VM -VM $vm -Force -ErrorAction Stop
-            $w = 0
-            while ((Hyper-V\Get-VM -Id $vm.Id).State -ne 'Off' -and $w -lt 30) {{ Start-Sleep 1; $w++ }}
-        }}
-        $snap | Restore-VMSnapshot -Confirm:$false
-    "#, ps_select_vm(&vm_name), ps_select_snapshot(&checkpoint_name));
-    run_powershell(&script)?;
-    Ok(())
-}
-
-#[tauri::command]
-pub async fn delete_vm_checkpoint(vm_name: String, checkpoint_name: String) -> Result<(), String> {
-    let script = format!(
-        "{}{}$snap | Remove-VMSnapshot -Confirm:$false",
-        ps_select_vm(&vm_name),
-        ps_select_snapshot(&checkpoint_name)
-    );
-    run_powershell(&script)?;
-    wait_snapshot_gone(&vm_name, &checkpoint_name).await;
-    Ok(())
-}
-
 // ─── Disk usage & compaction ─────────────────────────────────────────────────
 
 /// Read-only: walk the VM's virtual-disk chain (base .vhdx + every checkpoint
@@ -2576,7 +2478,7 @@ pub async fn get_vm_network_adapters() -> Result<Vec<crate::models::VmNetworkAda
     }
 
     // PascalCase는 vm_name → "VmName"인데 PowerShell 속성은 "VMName"이다 — 명시하지 않으면
-    // 역직렬화가 실패해 unwrap_or_default가 늘 빈 목록을 돌려줬다(get_vm_checkpoints는 이미 명시).
+    // 역직렬화가 실패해 unwrap_or_default가 늘 빈 목록을 돌려줬다.
     #[derive(serde::Deserialize)]
     #[serde(rename_all = "PascalCase")]
     struct Raw {
@@ -2669,8 +2571,6 @@ mod tests {
             let snaps = super::list_snapshots(NAME.into()).await?;
             eprintln!("snapshots: {:?}", snaps.iter().map(|s| (&s.name, &s.snapshot_type)).collect::<Vec<_>>());
             if snaps.len() != 1 { return Err(format!("체크포인트 {}개", snaps.len())); }
-            let cps = super::get_vm_checkpoints(NAME.into()).await?;
-            if cps.len() != 1 { return Err(format!("get_vm_checkpoints {}개", cps.len())); }
             super::delete_snapshot(NAME.into(), "snap [1]".into()).await?;
             // 화면처럼 삭제 직후 바로 목록을 읽어도 사라져 있어야 한다(wait_snapshot_gone).
             if !super::list_snapshots(NAME.into()).await?.is_empty() { return Err("삭제 직후 목록에 남음".into()); }
@@ -2707,8 +2607,7 @@ mod tests {
         for e in events.iter().take(3) { eprintln!("  event [{}] {} id={}", e.level, e.time_created, e.event_id); }
         for vm in vms.iter().take(3) {
             let disks = super::get_vm_disk_info(vm.name.clone()).await.unwrap();
-            let ckpts = super::get_vm_checkpoints(vm.name.clone()).await.unwrap();
-            eprintln!("  vm {} disks={} checkpoints={}", vm.name, disks.len(), ckpts.len());
+            eprintln!("  vm {} disks={}", vm.name, disks.len());
             assert!(!disks.is_empty(), "VM마다 디스크가 최소 1개는 있다 — 비면 JSON 출력이 깨진 것");
         }
         // 이 개발 PC의 VM들은 NIC가 있다(Default Switch). NIC 없는 VM만 있는 PC라면 이 줄을 빼고 돌릴 것.
@@ -2847,64 +2746,6 @@ mod tests {
         assert_eq!(rdp_sanitize("CORP\\john.doe"), "CORP\\john.doe");
         assert_eq!(rdp_sanitize("서버-01"), "서버-01");
         assert_eq!(rdp_sanitize("a\u{0007}b"), "ab"); // bell char removed
-    }
-
-    // ── 체크포인트 JSON 파싱 ────────────────────────────────────────────
-
-    fn parse_checkpoints(json: &str) -> Vec<crate::models::VmCheckpoint> {
-        #[derive(serde::Deserialize)]
-        #[serde(rename_all = "PascalCase")]
-        struct Raw {
-            name: String,
-            #[serde(rename = "VMName")]
-            vm_name: String,
-            creation_time: String,
-            checkpoint_type: String,
-            parent_checkpoint_name: String,
-        }
-        let raw: Vec<Raw> = if json.trim_start().starts_with('[') {
-            serde_json::from_str(json).unwrap_or_default()
-        } else {
-            match serde_json::from_str::<Raw>(json) {
-                Ok(s) => vec![s],
-                Err(_) => vec![],
-            }
-        };
-        raw.into_iter().map(|r| crate::models::VmCheckpoint {
-            name: r.name,
-            vm_name: r.vm_name,
-            creation_time: r.creation_time,
-            checkpoint_type: r.checkpoint_type,
-            parent_checkpoint: if r.parent_checkpoint_name.is_empty() { None } else { Some(r.parent_checkpoint_name) },
-        }).collect()
-    }
-
-    #[test]
-    fn test_checkpoint_parsing_single_object() {
-        let json = r#"{"Name":"Before-Update","VMName":"SRV-01","CreationTime":"2026-06-01 10:00:00","CheckpointType":"Standard","ParentCheckpointName":""}"#;
-        let result = parse_checkpoints(json);
-        assert_eq!(result.len(), 1);
-        assert_eq!(result[0].name, "Before-Update");
-        assert_eq!(result[0].vm_name, "SRV-01");
-        assert!(result[0].parent_checkpoint.is_none());
-    }
-
-    #[test]
-    fn test_checkpoint_parsing_array() {
-        let json = r#"[
-            {"Name":"CP-1","VMName":"SRV-01","CreationTime":"2026-06-01 10:00:00","CheckpointType":"Standard","ParentCheckpointName":""},
-            {"Name":"CP-2","VMName":"SRV-01","CreationTime":"2026-06-02 10:00:00","CheckpointType":"Standard","ParentCheckpointName":"CP-1"}
-        ]"#;
-        let result = parse_checkpoints(json);
-        assert_eq!(result.len(), 2);
-        assert_eq!(result[1].name, "CP-2");
-        assert_eq!(result[1].parent_checkpoint, Some("CP-1".to_string()));
-    }
-
-    #[test]
-    fn test_checkpoint_empty_input_returns_empty_vec() {
-        assert_eq!(parse_checkpoints("[]").len(), 0);
-        assert_eq!(parse_checkpoints("").len(), 0);
     }
 
     // ── vSwitch JSON 파싱 ──────────────────────────────────────────────

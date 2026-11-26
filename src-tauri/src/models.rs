@@ -1,15 +1,6 @@
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
-pub struct VmCheckpoint {
-    pub name: String,
-    pub vm_name: String,
-    pub creation_time: String,
-    pub checkpoint_type: String,
-    pub parent_checkpoint: Option<String>,
-}
-
-#[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct VmSwitch {
     pub name: String,
     pub switch_type: String,

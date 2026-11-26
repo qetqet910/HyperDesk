@@ -2376,13 +2376,8 @@ html::-webkit-scrollbar, body::-webkit-scrollbar {
   /* 아래로만 떨어지는 그림자 — 직각이라 형태로는 떠 있는 느낌이 안 나므로 그림자가
      그 역할을 한다. inset 하이라이트는 위 테두리를 없앤 자리를 대신한다. */
   box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.14);
-  /* (2026-11-20 갱신) 평소엔 상시 표시, 전체화면/몰입에서만 접는다 — 아래 .tucked 참고.
-     접어도 6px 띠를 구멍으로 남겨 호버를 받는다. 아래는 예전(띠 없이 숨긴) 시도의 기록:
-     **자동 숨김을 쓰지 않는다.** 숨겼다 호버로 내리는 방식을 시도했다가 되돌렸다 —
-     swallow된 Win32 자식이 슬롯을 덮고 있어서 그 위에서는 DOM이 마우스 이벤트를
-     아예 못 받는다(cutout이 존재하는 이유가 바로 그거다). 그래서
-     `.slot-content-area:hover`는 영원히 안 걸리고, 남는 건 4px짜리 띠 호버뿐이라
-     조준도 드래그도 불가능해진다. 대신 **얇게(26px) 상시 표시**로 간다. */
+  /* 평소엔 상시 표시, 전체화면/몰입에서만 접는다(.tucked). 접어도 6px 띠를 구멍으로
+     남겨야 호버를 받는다 — VM 위에선 DOM이 마우스를 못 받는다. */
   /* pillSlideDown 애니메이션은 뺐다 — 숨김/드러남에 transform을 쓰는데
      애니메이션이 같은 속성을 덮어써서 필이 숨은 자리에서 튀어나왔다. */
   transition: background-color 0.25s ease, border-color 0.25s ease, box-shadow 0.25s ease, transform 0.18s ease;
