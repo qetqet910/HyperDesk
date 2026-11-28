@@ -23,13 +23,7 @@
 ---
 
 <div align="center">
-  <img src=".github/assets/hero.svg" width="1000" alt="HyperDesk SwallowGrid™ — 여러 세션을 Alt+1~4로 즉시 전환" />
-</div>
-
-<br />
-
-<div align="center">
-  <img width="930" alt="HyperDesk 둘러보기: 대시보드, 가상 머신, 원격 자산, 스냅샷, Ctrl+K 팔레트" src="docs/demo-ko.gif" />
+  <img width="960" alt="HyperDesk 데모: 창 하나에서 세션 4개를 Alt+1~4로 전환" src="docs/demo.gif" />
 </div>
 
 ## 무엇을 하나
@@ -41,8 +35,8 @@
 한 번에 하나를 큰 화면으로 보고 키 하나로 넘깁니다.
 
 이게 가능한 건 세션이 진짜 클라이언트 창이기 때문입니다. 원격 데스크톱 연결(`mstsc.exe`),
-Hyper-V 콘솔(`vmconnect.exe`), Omnissa/VMware Horizon 클라이언트 창을 Win32 `SetParent`로
-HyperDesk 안에 넣습니다. 화면 캡처도, 프로토콜을 새로 구현한 것도 아니어서 원래 클라이언트의
+Hyper-V 콘솔(`vmconnect.exe`), Omnissa Horizon 클라이언트 창을 HyperDesk 창이 소유한
+창(Win32 `GWLP_HWNDPARENT`)으로 붙여 슬롯 위에 맞춰 둡니다. 화면 캡처도, 프로토콜을 새로 구현한 것도 아니어서 원래 클라이언트의
 동작이 그대로 따라옵니다. 클립보드 공유와 Windows에 저장된 자격 증명도 그대로 씁니다.
 
 그 밖에 VM 시작·중지, 스냅샷, VM별 자원 사용량, Hyper-V 이벤트 로그 같은 일상 작업을
@@ -52,8 +46,8 @@ HyperDesk 안에 넣습니다. 화면 캡처도, 프로토콜을 새로 구현�
 
 HyperDesk는 React 19 앱이지만, 브라우저를 통째로 싸 들고 다니지 않습니다.
 
-- **가볍습니다.** v1.3.0 설치 파일은 약 7.5MB입니다. Chromium을 따로 넣지 않고, Tauri v2를
-  통해 Windows에 이미 들어 있는 WebView2 엔진으로 화면을 그립니다.
+- **가볍습니다.** Chromium을 따로 넣지 않고, Tauri v2를 통해 Windows에 이미 들어 있는
+  WebView2 엔진으로 화면을 그립니다.
 - **무거운 일은 Rust로.** 창 임베드, 키보드 훅, Hyper-V PowerShell 연동, 레지스트리 탐색을
   Rust로 Win32 API에 직접 붙여 짰습니다. 중간에 네이티브 애드온 계층이 없습니다.
 - **화면은 React로.** React 19 + TypeScript, 실시간 데이터는 TanStack Query, 세션 전환
@@ -67,6 +61,10 @@ HyperDesk는 React 19 앱이지만, 브라우저를 통째로 싸 들고 다니�
 
 ## 기능
 
+<div align="center">
+  <img width="930" alt="HyperDesk 둘러보기: 대시보드, 가상 머신, 원격 자산, 스냅샷, Ctrl+K 팔레트" src="docs/demo-ko.gif" />
+</div>
+
 ### 세션 전환 (SwallowGrid™)
 
 - **슬롯 안의 진짜 창.** RDP·Hyper-V 콘솔·Horizon 세션을 앱 안에 넣고, 창 이동·크기 변경·
@@ -79,6 +77,7 @@ HyperDesk는 React 19 앱이지만, 브라우저를 통째로 싸 들고 다니�
 - **Horizon 데스크톱.** Horizon의 화면 영역을 슬롯에 고정하고 연결 바는 숨깁니다.
 - **떠 있는 헤더.** 세션 위에 얇은 헤더가 떠 있고 좌우로 옮길 수 있습니다. 연결 이름,
   전체화면 버튼, 연결 해제 버튼이 있고, VM 전체화면에서는 1~4 슬롯 전환 버튼도 나옵니다.
+  전체화면에서는 위로 접혀 있다가 마우스를 화면 위쪽 끝에 대면 내려옵니다.
 - **두 가지 전체화면.** `F11`은 앱 창을 전체화면으로, VM 전체화면 버튼은 앱 UI까지 숨겨
   세션이 화면 전체를 쓰게 합니다. 어느 쪽이든 해제하면 들어가기 직전 상태로 돌아갑니다.
   `Esc`로 나옵니다.
@@ -144,16 +143,13 @@ HyperDesk는 React 19 앱이지만, 브라우저를 통째로 싸 들고 다니�
 - VM을 관리하려면 Hyper-V 기능이 켜져 있어야 하고, 사용자 계정이 로컬
   **Hyper-V Administrators** 그룹에 속해야 합니다(`Get-VM`, `Start-VM` 등). HyperDesk 자체는
   관리자 권한 없이 실행되며, 창 임베드에도 관리자 권한이 필요 없습니다.
-- Horizon 슬롯을 쓰려면 Omnissa/VMware Horizon Client가 설치돼 있어야 합니다.
+- Horizon 슬롯을 쓰려면 Omnissa Horizon Client가 설치돼 있어야 합니다.
 
 ## 알려진 제한
 
-- **세션 안에서의 Windows 키.** 세션에 포커스가 있을 때 Windows 키를 누르면 *로컬* 시작 메뉴도
-  함께 열립니다. 창이 임베드된 상태에서 원격 클라이언트가 스스로 그렇게 동작해서, HyperDesk가
-  바깥에서 막을 수 없습니다. `Alt+Tab`과 `Alt+1`~`4`는 정상 동작합니다.
-- **RDP 해상도.** 기본 원격 데스크톱 클라이언트는 연결 중에 해상도를 바꾸지 못합니다. 슬롯
-  크기가 바뀌면 화면을 다시 그리지 않고 늘이거나 줄여 맞추므로(스마트 크기 조정), 크게 바뀐
-  뒤엔 흐릿할 수 있습니다. 선명하게 보려면 다시 연결하세요.
+- **RDP 해상도.** 기본 원격 데스크톱 클라이언트는 연결 중에 해상도를 바꾸지 못합니다. 창 모드
+  슬롯에서는 화면을 줄여 맞추므로(스마트 크기 조정) 흐릿할 수 있습니다. 전체화면에서는 세션
+  해상도 그대로 1:1로 보여 줍니다.
 - **Windows 전용.** Win32 API 기반이라 macOS·Linux 버전은 없습니다.
 
 ## 개인정보
@@ -167,7 +163,8 @@ HyperDesk에는 사용 통계, 분석, 계정이 없고 개발자에게 아무�
 
 | 증상 | 확인할 것 |
 |---|---|
-| VM이 안 보이거나 시작·중지가 권한 오류로 실패 | 계정을 로컬 **Hyper-V Administrators** 그룹에 추가하고 로그아웃 후 다시 로그인하세요. |
+| VM이 안 보이거나 시작·중지가 권한 오류로 실패 | 대시보드의 **권한 받기** 버튼(관리자 승인 1회)을 누르거나 계정을 로컬 **Hyper-V Administrators** 그룹에 직접 추가한 뒤, 로그아웃했다가 다시 로그인하세요. |
+| Hyper-V 슬롯에 "콘솔이 관리자 권한으로 열려 있다"는 안내가 뜸 | Hyper-V 관리자에서 연 콘솔은 관리자 권한이라 HyperDesk로 가져올 수 없습니다. 그 콘솔 창을 닫고 다시 연결하세요. |
 | `Alt+1`~`4`가 이유 없이 안 먹음 | 작업 관리자에 예전에 실행한 `hyperdesk.exe`가 남아 있는지 확인하세요. 남은 인스턴스가 단축키를 쥐고 있으니 종료하고 HyperDesk를 다시 실행하세요. |
 | `rdp://` 링크를 열면 "localhost에 연결할 수 없음" 화면이 뜸 | 링크가 개발용 빌드에 연결돼 있는 상태입니다. 그 빌드의 설정에서 `rdp://` 링크 등록을 해제한 뒤, 링크를 다시 열어 설치된 HyperDesk를 고르세요. |
 | 슬롯이 검은 화면으로 남음 | 슬롯의 X 버튼으로 연결을 끊고 다시 연결하세요. 계속 반복되면 [이슈](https://github.com/qetqet910/HyperDesk/issues)로 알려 주세요. |
@@ -215,7 +212,7 @@ Microsoft Store에 제출하고 GitHub 릴리즈를 만듭니다. 버전은 `pac
 
 - **프론트엔드:** React 19, TypeScript, Vite, 일반 CSS, Framer Motion, Recharts, dotLottie
 - **백엔드:** Tauri v2, Rust
-- **시스템:** Win32(`SetParent`, `SetWindowPos`, `SetWindowRgn`, 저수준 키보드 훅), Hyper-V용
+- **시스템:** Win32(소유 창, `SetWindowPos`, `SetWindowRgn`, 저수준 키보드 훅), Hyper-V용
   PowerShell, RDP·Horizon 호스트 탐지용 Windows 레지스트리
 
 ## 라이선스
@@ -223,5 +220,5 @@ Microsoft Store에 제출하고 GitHub 릴리즈를 만듭니다. 버전은 `pac
 [MIT](LICENSE). 사용한 오픈소스 구성요소와 라이선스는
 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)에 있습니다.
 
-HyperDesk는 Microsoft, Broadcom(VMware), Omnissa와 제휴 관계가 없습니다. 각 제품명은 해당
+HyperDesk는 Microsoft, Omnissa와 제휴 관계가 없습니다. 각 제품명은 해당
 소유자의 상표입니다.
