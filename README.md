@@ -24,13 +24,7 @@
 ---
 
 <div align="center">
-  <img src=".github/assets/hero.svg" width="1000" alt="HyperDesk SwallowGrid™ — switch between live sessions with Alt+1~4" />
-</div>
-
-<br />
-
-<div align="center">
-  <img width="930" alt="HyperDesk tour: dashboard, virtual machines, remote assets, snapshots and the Ctrl+K palette" src="docs/demo-en.gif" />
+  <img width="960" alt="HyperDesk demo: four sessions in one window, switched with Alt+1 to 4" src="docs/demo.gif" />
 </div>
 
 ## What it does
@@ -44,8 +38,8 @@ shrunken ones side by side.
 
 What makes this possible is that the sessions are the real client windows. The Remote
 Desktop client (`mstsc.exe`), the Hyper-V console (`vmconnect.exe`) and the
-Omnissa/VMware Horizon client are reparented into HyperDesk with the Win32 `SetParent`
-API. They are not screenshots or a re-implemented protocol, so the real client's behaviour
+Omnissa Horizon client are attached to HyperDesk's window as owned windows
+(Win32 `GWLP_HWNDPARENT`) and kept on top of their slot. They are not screenshots or a re-implemented protocol, so the real client's behaviour
 comes along with them, including clipboard sharing and your saved Windows credentials.
 
 Around that, HyperDesk handles the day-to-day Hyper-V work: starting and stopping VMs,
@@ -56,8 +50,8 @@ reaches all of it.
 
 HyperDesk is a React 19 app, but it is not a browser in a box.
 
-- **Small.** The v1.3.0 installer is about 7.5 MB. There is no bundled Chromium: the UI
-  runs on the WebView2 engine already built into Windows, through Tauri v2.
+- **Small.** There is no bundled Chromium: the UI runs on the WebView2 engine already
+  built into Windows, through Tauri v2.
 - **Rust where it matters.** Window embedding, keyboard hooks, the Hyper-V PowerShell
   bridge and registry discovery are written in Rust against the Win32 API directly, with
   no native add-on layer in between.
@@ -74,6 +68,10 @@ edge cases it ran into, are in [CLAUDE.md](CLAUDE.md).
 
 ## Features
 
+<div align="center">
+  <img width="930" alt="HyperDesk tour: dashboard, virtual machines, remote assets, snapshots and the Ctrl+K palette" src="docs/demo-en.gif" />
+</div>
+
 ### Session switching (SwallowGrid™)
 
 - **Real windows in slots.** RDP, Hyper-V console and Horizon sessions are embedded into
@@ -87,7 +85,8 @@ edge cases it ran into, are in [CLAUDE.md](CLAUDE.md).
   connection bar is hidden.
 - **Floating header.** A thin header pill sits on top of the session and can be dragged
   sideways. It holds the connection name, full-screen buttons and disconnect; in VM full
-  screen it also shows the 1–4 slot switcher.
+  screen it also shows the 1–4 slot switcher. In full screen it tucks away and slides
+  back in when you point at the top edge.
 - **Full screen, two ways.** `F11` makes the app window full screen; the VM full-screen
   button also hides the app UI so the session gets the whole display. Leaving either
   returns you to exactly the state you entered from. `Esc` exits.
@@ -159,17 +158,13 @@ it updated.
 - Hyper-V enabled, if you want to manage VMs. Your account must be in the local
   **Hyper-V Administrators** group for `Get-VM`, `Start-VM` and the rest. HyperDesk itself
   runs without admin rights, and embedding windows does not need them.
-- For Horizon slots, the Omnissa/VMware Horizon Client installed.
+- For Horizon slots, the Omnissa Horizon Client installed.
 
 ## Known limitations
 
-- **The Windows key inside a session.** While a session has focus, the Windows key also
-  opens the *local* Start menu. The remote clients do this themselves when their window is
-  embedded, so HyperDesk cannot block it from outside. `Alt+Tab` and `Alt+1`–`4` are
-  handled correctly.
 - **RDP resolution.** Classic `mstsc` cannot change a session's resolution while it runs.
-  When a slot changes size, the picture is scaled to fit (smart sizing) rather than
-  re-rendered, so it can look soft after large changes. Reconnect for a sharp image.
+  In a windowed slot the picture is scaled to fit (smart sizing), so it can look soft.
+  In full screen the session is shown at its own resolution, pixel for pixel.
 - **Windows only.** HyperDesk is built on Win32 APIs and has no macOS or Linux version.
 
 ## Privacy
@@ -184,7 +179,8 @@ works on air-gapped networks. The full list of what it reads, stores and connect
 
 | Symptom | What to check |
 |---|---|
-| VMs don't appear, or Start/Stop fails with a permission error | Add your account to the local **Hyper-V Administrators** group, then sign out and back in. |
+| VMs don't appear, or Start/Stop fails with a permission error | Press **Get access** on the dashboard (one admin approval) or add your account to the local **Hyper-V Administrators** group yourself, then sign out and back in. |
+| A Hyper-V slot says the console is open as administrator | A console opened from Hyper-V Manager runs elevated and can't be moved into HyperDesk. Close that console window and connect again. |
 | `Alt+1`–`4` stops working for no clear reason | Check Task Manager for a leftover `hyperdesk.exe` from an earlier run. An old instance holds the shortcuts; end it and restart HyperDesk. |
 | An `rdp://` link opens a "can't reach localhost" page | The link is registered to a development build. In that build's Settings, remove the `rdp://` link registration, then open the link again and pick the installed HyperDesk. |
 | A slot stays black | Disconnect the slot with its X button and connect again. If it keeps happening, please [open an issue](https://github.com/qetqet910/HyperDesk/issues). |
@@ -233,7 +229,7 @@ identical in `package.json`, `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml`
 
 - **Frontend:** React 19, TypeScript, Vite, plain CSS, Framer Motion, Recharts, dotLottie
 - **Backend:** Tauri v2, Rust
-- **System:** Win32 (`SetParent`, `SetWindowPos`, `SetWindowRgn`, low-level keyboard hooks),
+- **System:** Win32 (owned windows, `SetWindowPos`, `SetWindowRgn`, low-level keyboard hooks),
   PowerShell for Hyper-V, the Windows Registry for RDP and Horizon host discovery
 
 ## License
@@ -241,5 +237,5 @@ identical in `package.json`, `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml`
 [MIT](LICENSE). Third-party components and their licenses are listed in
 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
 
-HyperDesk is not affiliated with Microsoft, Broadcom (VMware) or Omnissa. Their product
+HyperDesk is not affiliated with Microsoft or Omnissa. Their product
 names are trademarks of their respective owners.
