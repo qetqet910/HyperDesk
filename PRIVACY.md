@@ -8,8 +8,9 @@ HyperDesk는 무료 소프트웨어이며 **사용 통계·분석·광고 데이
 
 | 데이터 | 출처 | 용도 |
 |---|---|---|
-| 원격 데스크톱 접속 기록(호스트 이름) | `HKCU\Software\Microsoft\Terminal Server Client\Servers` | 대시보드에 원격 호스트 자동 표시 |
-| Horizon/Omnissa 서버 목록 | `HKCU\Software\VMware\…`, `HKCU\Software\Omnissa\…` | 대시보드에 VDI 호스트 자동 표시 |
+| 원격 데스크톱 접속 기록(호스트 이름) | `HKCU\Software\Microsoft\Terminal Server Client\Servers`, `…\Default`의 `MRU*` 값 | 대시보드에 원격 호스트 자동 표시 |
+| Omnissa Horizon 서버 목록 | `HKCU\Software\Omnissa\Omnissa Horizon Client\Servers` | 대시보드에 VDI 호스트 자동 표시 |
+| Omnissa Horizon Client 설치 위치 | `HKCR\horizon-client\shell\open\command` | 기본 위치가 아닌 곳에 설치된 클라이언트 실행 |
 | Hyper-V VM 목록·상태·IP | PowerShell(`Get-VM` 등) | VM 모니터링과 제어 |
 | 시스템 자원(CPU·메모리·디스크·네트워크 사용량) | Windows API | 대시보드 그래프 |
 | Hyper-V 이벤트(최근 50건, 첫 줄만) | Windows 이벤트 로그 `Microsoft-Windows-Hyper-V-Worker-Admin`, `…-VMMS-Operational`, `…-VMMS-Admin` | 이벤트 로그 화면 — 그 화면을 열 때만 읽음 |

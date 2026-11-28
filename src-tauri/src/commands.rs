@@ -109,23 +109,99 @@ fn rdp_sanitize(value: &str) -> String {
     value.chars().filter(|c| !c.is_control()).collect()
 }
 
+/// 이름이 **정확히** 같은 VM 하나를 `$vm`에 담는 PowerShell 조각(뒤에 이어 쓸 수 있게 `; `로 끝남).
+///
+/// Hyper-V의 `-Name`/`-VMName`은 와일드카드 패턴이라 VM 이름을 그대로 넘기면 안 된다(실측
+/// 2026-11-28, "hd-probe [x]" VM): `Get-VM -Name`은 0개, `Start-VM -Name`·`Set-VMProcessor
+/// -VMName`은 찾는 식으로 cmdlet마다 결과가 다르고, 백틱 이스케이프는 **모든** cmdlet이 무시했다.
+/// `*`/`?`가 든 이름은 여러 VM에 걸린다(`Stop-VM -Force`라면 엉뚱한 VM까지 꺼진다). 그래서
+/// 이름으로는 목록에서 고르기만 하고, cmdlet에는 항상 `-VM $vm`(또는 파이프)로 넘긴다.
+/// Hyper-V는 같은 이름 VM을 허용하므로 둘 이상이면 아무것도 건드리지 않고 실패한다.
+/// **새 스크립트에서 `-Name '<VM 이름>'`/`-VMName '<VM 이름>'`을 쓰지 말 것.**
+fn ps_select_vm(name: &str) -> String {
+    format!(
+        "$vm = @(Hyper-V\\Get-VM | Where-Object {{ $_.Name -eq '{}' }}); \
+         if ($vm.Count -eq 0) {{ throw 'HD_VM_NOT_FOUND' }}; \
+         if ($vm.Count -gt 1) {{ throw 'HD_VM_DUPLICATE_NAME' }}; \
+         $vm = $vm[0]; ",
+        ps_escape(name)
+    )
+}
+
+/// `$vm`(ps_select_vm)의 체크포인트 중 이름이 정확히 같은 것 하나를 `$snap`에 담는다.
+/// 체크포인트 이름도 와일드카드로 해석되고 중복이 허용된다 — 예전 `Remove-VMSnapshot -Name`은
+/// 같은 이름 둘을 한 번에 지웠다.
+fn ps_select_snapshot(name: &str) -> String {
+    format!(
+        "$snap = @(Get-VMSnapshot -VM $vm | Where-Object {{ $_.Name -eq '{}' }}); \
+         if ($snap.Count -eq 0) {{ throw 'HD_SNAPSHOT_NOT_FOUND' }}; \
+         if ($snap.Count -gt 1) {{ throw 'HD_SNAPSHOT_DUPLICATE_NAME' }}; \
+         $snap = $snap[0]; ",
+        ps_escape(name)
+    )
+}
+
+// ---------- PowerShell 제한 언어 모드(CLM) ----------
+//
+// AppLocker/WDAC 스크립트 규칙이 걸린 회사 PC는 powershell.exe를 Constrained Language Mode로
+// 띄운다. 거기선 `[PSCustomObject]@{}`, 허용 목록 밖 타입의 정적 메서드(`[Console]::…`,
+// `[System.IO.Path]::…`, `[Security.Principal…]::…`, `[Convert]::…`), `[scriptblock]::Create`가
+// 전부 실패한다(실측 2026-11-28, 세션을 CLM으로 바꿔 확인 — 객체의 `.ToString()`, `[long]` 같은
+// 기본 형 변환, `New-Object PSObject -Property`, ConvertTo-Json, Hyper-V cmdlet은 된다).
+// 규칙: 스크립트에 위 구문을 쓰지 말 것. 권한·SID처럼 꼭 필요한 건 Rust에서 구한다.
+// 테스트는 `HD_TEST_FORCE_CLM=1`로 모든 스크립트를 CLM에서 돌릴 수 있다(cfg(test) 전용).
+
+/// 스크립트 앞에 붙는 준비 구문. 출력 인코딩 대입은 CLM에서 실패하므로 try로 감싸고,
+/// 실패해 OEM 코드 페이지로 나온 출력은 `decode_ps_output`이 처리한다.
+fn ps_preamble() -> String {
+    let mut p = String::new();
+    #[cfg(test)]
+    if std::env::var_os("HD_TEST_FORCE_CLM").is_some() {
+        p.push_str("$ExecutionContext.SessionState.LanguageMode = 'ConstrainedLanguage'; ");
+    }
+    p.push_str("try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}; ");
+    p
+}
+
+/// PowerShell 출력 바이트 → 문자열. 평소엔 UTF-8(준비 구문이 맞춰 둠)이고, CLM이라 인코딩을
+/// 못 바꾼 경우엔 OEM 코드 페이지(한국어 Windows = CP949)다 — 그때 UTF-8로 읽으면 한글 VM
+/// 이름·오류 문구가 깨진다. 올바른 UTF-8이 아니면 OEM으로 다시 읽는다.
+fn decode_ps_output(bytes: &[u8]) -> String {
+    if let Ok(s) = std::str::from_utf8(bytes) { return s.to_string(); }
+    use windows::Win32::Globalization::{MultiByteToWideChar, CP_OEMCP, MULTI_BYTE_TO_WIDE_CHAR_FLAGS};
+    unsafe {
+        let n = MultiByteToWideChar(CP_OEMCP, MULTI_BYTE_TO_WIDE_CHAR_FLAGS(0), bytes, None);
+        if n <= 0 { return String::from_utf8_lossy(bytes).to_string(); }
+        let mut wide = vec![0u16; n as usize];
+        MultiByteToWideChar(CP_OEMCP, MULTI_BYTE_TO_WIDE_CHAR_FLAGS(0), bytes, Some(&mut wide));
+        String::from_utf16_lossy(&wide)
+    }
+}
+
+/// `%SystemRoot%` 기준 경로 — Windows가 C:가 아닌 드라이브에 깔린 PC도 있다.
+fn system32(file: &str) -> std::path::PathBuf {
+    let root = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
+    std::path::PathBuf::from(root).join("System32").join(file)
+}
+
+fn powershell_exe() -> std::path::PathBuf {
+    system32(r"WindowsPowerShell\v1.0\powershell.exe")
+}
+
 fn run_powershell(script: &str) -> Result<String, String> {
-    let full_script = format!(
-        "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $ErrorActionPreference = 'Stop'; {}",
-        script
-    );
-    let output = Command::new("C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe")
+    let full_script = format!("{}$ErrorActionPreference = 'Stop'; {}", ps_preamble(), script);
+    let output = Command::new(powershell_exe())
         .args(["-NoProfile", "-NonInteractive", "-Command", &full_script])
         .creation_flags(0x08000000)
         .output()
         .map_err(|e| format!("Failed to run PowerShell: {}", e))?;
 
     if !output.status.success() {
-        let err = String::from_utf8_lossy(&output.stderr).to_string();
+        let err = decode_ps_output(&output.stderr);
         return Err(format!("PowerShell error: {}", err));
     }
 
-    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+    Ok(decode_ps_output(&output.stdout).trim().to_string())
 }
 
 // ---------- Persistent PowerShell worker (warm runspace) ----------
@@ -177,9 +253,28 @@ fn b64(data: &[u8]) -> String {
     out
 }
 
+/// 워커가 이 PC에선 아예 못 돈다(CLM — 루프가 `[Console]::In`·base64·`[scriptblock]::Create`에
+/// 기댄다). 새로 띄운 워커가 첫 요청에서 죽으면 켜고, 그 뒤로는 바로 콜드 실행으로 간다 —
+/// 안 그러면 매 호출마다 워커 spawn + 콜드 spawn으로 프로세스를 두 번씩 띄운다.
+static PS_WORKER_DISABLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// 새 워커가 첫 요청에서 연달아 죽은 횟수. 백신이 한 번 죽인 것처럼 CLM이 아닌 이유로 죽은
+/// 워커까지 영구로 끄면, 그 실행 내내 5초마다 콜드 PowerShell(~1.3초)을 띄운다. 그래서 끄는 건
+/// CLM이 확인됐을 때, 또는 원인 불명으로 3번 연속 죽었을 때뿐이다.
+static PS_WORKER_FRESH_FAILS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// 이 PC의 powershell.exe가 제한 언어 모드인가(콜드 실행으로 확인). `$ExecutionContext`의
+/// 속성 읽기는 CLM에서도 허용된다.
+fn ps_is_constrained() -> bool {
+    run_powershell("$ExecutionContext.SessionState.LanguageMode")
+        .map(|m| m.trim() == "ConstrainedLanguage")
+        .unwrap_or(false)
+}
+
 fn spawn_ps_worker() -> Option<PsWorker> {
-    let mut child = Command::new("C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-Command", PS_WORKER_LOOP])
+    let worker_cmd = format!("{}{}", ps_preamble(), PS_WORKER_LOOP);
+    let mut child = Command::new(powershell_exe())
+        .args(["-NoProfile", "-NonInteractive", "-Command", &worker_cmd])
         .creation_flags(0x08000000)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -217,7 +312,7 @@ fn ps_worker_exec(w: &mut PsWorker, script: &str) -> std::io::Result<(String, bo
 pub fn prewarm_ps_worker() {
     std::thread::spawn(|| {
         let _ = run_powershell_warm(
-            "if (Get-Command Get-VM -ErrorAction SilentlyContinue) { Get-VM | Out-Null }",
+            "if (Get-Command Hyper-V\\Get-VM -ErrorAction SilentlyContinue) { Hyper-V\\Get-VM | Out-Null }",
         );
     });
 }
@@ -225,10 +320,13 @@ pub fn prewarm_ps_worker() {
 /// run_powershell via the resident worker; any worker failure falls back to a
 /// cold spawn, so behavior can never be worse than before the worker existed.
 fn run_powershell_warm(script: &str) -> Result<String, String> {
+    use std::sync::atomic::Ordering;
     let full = format!("$ErrorActionPreference = 'Stop'; {}", script);
-    {
+    let mut fresh_died = false;
+    if !PS_WORKER_DISABLED.load(Ordering::Relaxed) {
         let mut guard = lock_or_recover(ps_worker_slot());
-        if guard.is_none() {
+        let fresh = guard.is_none();
+        if fresh {
             *guard = spawn_ps_worker();
         }
         if let Some(w) = guard.as_mut() {
@@ -251,13 +349,23 @@ fn run_powershell_warm(script: &str) -> Result<String, String> {
             let res = ps_worker_exec(w, &full);
             done.store(true, std::sync::atomic::Ordering::Relaxed);
             match res {
-                Ok((out, true)) => return Ok(out.trim().to_string()),
-                Ok((out, false)) => return Err(format!("PowerShell error: {}", out.trim())),
+                Ok((out, ok)) => {
+                    PS_WORKER_FRESH_FAILS.store(0, Ordering::Relaxed);
+                    return if ok { Ok(out.trim().to_string()) } else { Err(format!("PowerShell error: {}", out.trim())) };
+                }
                 Err(_) => {
                     let _ = w.child.kill();
                     *guard = None; // respawned lazily on the next call
+                    fresh_died = fresh;
                 }
             }
+        }
+    }
+    // 판정은 워커 락을 놓은 뒤에 한다 — 콜드 실행 1.3초 동안 다른 조회를 붙잡지 않게.
+    if fresh_died {
+        let fails = PS_WORKER_FRESH_FAILS.fetch_add(1, Ordering::Relaxed) + 1;
+        if fails >= 3 || ps_is_constrained() {
+            PS_WORKER_DISABLED.store(true, Ordering::Relaxed);
         }
     }
     run_powershell(script)
@@ -265,63 +373,60 @@ fn run_powershell_warm(script: &str) -> Result<String, String> {
 
 #[tauri::command]
 pub async fn get_vms() -> Result<Vec<VmInfo>, String> {
+    // `Hyper-V\` 접두어: VMware PowerCLI도 Get-VM/Start-VM/Stop-VM/Suspend-VM/New-VM/Get-VMHost를
+    // 내보내고, 설치 위치(Program Files·Documents의 Modules)가 System32보다 PSModulePath 앞이라
+    // 접두어가 없으면 PowerCLI 쪽이 불린다("not connected to any servers"). Horizon을 쓰는 회사
+    // PC엔 PowerCLI가 흔하다. 이 이름들을 새로 쓸 때도 반드시 `Hyper-V\`를 붙일 것.
     let vm_script = r#"
-        if (!(Get-Command Get-VM -ErrorAction SilentlyContinue)) {
+        if (!(Get-Command Hyper-V\Get-VM -ErrorAction SilentlyContinue)) {
             Write-Error "Hyper-V PowerShell 모듈이 설치되어 있지 않습니다. 'Windows 기능 켜기/끄기'에서 Hyper-V를 활성화해주세요."
             exit 1
         }
-        # 권한 없는 계정의 Get-VM은 "Access is denied"가 아니라 OS 언어로 된 다른 문구를 내거나
-        # 아예 빈 목록을 돌려준다 — 그래서 문구 매칭으로는 못 잡는다. 실패/빈 결과일 때만 토큰의
-        # 그룹을 직접 본다(관리자로 실행 중이거나 Hyper-V Administrators, SID S-1-5-32-578).
-        $hdNoRights = {
-            $p = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
-            -not ($p.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) -or
-                  $p.IsInRole([Security.Principal.SecurityIdentifier]'S-1-5-32-578'))
-        }
-        try {
-            $vms = Get-VM -ErrorAction Stop | ForEach-Object {
-                $vm = $_
-                $uptime = if ($vm.Uptime.TotalSeconds -gt 0) { $vm.Uptime.ToString("hh\:mm\:ss") } else { "00:00:00" }
-                $heartbeat = if ($vm.State -eq 'Running') { $vm.Heartbeat.ToString() } else { "None" }
-                $snapshots = (Get-VMSnapshot -VMName $vm.Name -ErrorAction SilentlyContinue | Measure-Object).Count
-                [PSCustomObject]@{
-                    Name            = $vm.Name
-                    State           = $vm.State.ToString()
-                    CPUUsage        = [double]$vm.CPUUsage
-                    MemoryAssigned  = [long]$vm.MemoryAssigned
-                    MemoryDemand    = [long]$vm.MemoryDemand
-                    MemoryStartup   = [long]$vm.MemoryStartup
-                    Uptime          = $uptime
-                    Status          = $vm.Status.ToString()
-                    Heartbeat       = $heartbeat
-                    MemoryStatus    = $vm.MemoryStatus.ToString()
-                    CheckpointCount = [int]$snapshots
-                    Generation      = [int]$vm.Generation
-                    ProcessorCount  = [int]$vm.ProcessorCount
-                    IPAddresses     = (Get-VMNetworkAdapter -VMName $vm.Name | Where-Object { $_.IPAddresses.Count -gt 0 } | Select-Object -ExpandProperty IPAddresses) -join ','
-                }
+        # 권한 판정은 Rust(has_hyperv_rights)가 한다 — 권한 없는 Get-VM은 OS 언어 문구나 빈 목록을
+        # 내서 문구로는 못 잡고, 토큰을 PowerShell로 보는 건 CLM에서 막힌다.
+        # 이 스크립트는 CLM에서도 돌아야 한다: [PSCustomObject]·정적 메서드 금지(ps_preamble 주석).
+        # -VMName $vm.Name 대신 -VM $vm: 이름에 [ ]가 들면 와일드카드로 해석된다(ps_select_vm).
+        $vms = Hyper-V\Get-VM -ErrorAction Stop | ForEach-Object {
+            $vm = $_
+            $u = $vm.Uptime
+            # hh는 24시간에서 0으로 돈다 — 시간은 일수까지 더해서 낸다.
+            $uptime = '{0:D2}:{1:D2}:{2:D2}' -f ($u.Days * 24 + $u.Hours), $u.Minutes, $u.Seconds
+            $heartbeat = if ($vm.State -eq 'Running') { "$($vm.Heartbeat)" } else { "None" }
+            $snapshots = (Get-VMSnapshot -VM $vm -ErrorAction SilentlyContinue | Measure-Object).Count
+            New-Object PSObject -Property @{
+                Name            = $vm.Name
+                State           = "$($vm.State)"
+                CPUUsage        = [double]$vm.CPUUsage
+                MemoryAssigned  = [long]$vm.MemoryAssigned
+                MemoryDemand    = [long]$vm.MemoryDemand
+                MemoryStartup   = [long]$vm.MemoryStartup
+                Uptime          = $uptime
+                Status          = "$($vm.Status)"
+                Heartbeat       = $heartbeat
+                MemoryStatus    = "$($vm.MemoryStatus)"
+                CheckpointCount = [int]$snapshots
+                Generation      = [int]$vm.Generation
+                ProcessorCount  = [int]$vm.ProcessorCount
+                IPAddresses     = (Get-VMNetworkAdapter -VM $vm | Where-Object { $_.IPAddresses.Count -gt 0 } | Select-Object -ExpandProperty IPAddresses) -join ','
             }
-            if ($vms) {
-                $vms | ConvertTo-Json -Depth 3
-            } elseif (& $hdNoRights) {
-                Write-Error "HD_NO_HYPERV_RIGHTS"
-                exit 1
-            } else {
-                "[]"
-            }
-        } catch {
-            if (& $hdNoRights) { Write-Error "HD_NO_HYPERV_RIGHTS" } else { Write-Error $_.Exception.Message }
-            exit 1
         }
+        ConvertTo-Json -InputObject @($vms) -Depth 3 -Compress
     "#;
 
     // Run the blocking Get-VM off the async executor so get_dashboard can
     // overlap it with the registry scan (see tokio::join! there).
-    let vm_json = tokio::task::spawn_blocking(|| run_powershell_warm(vm_script))
+    let res = tokio::task::spawn_blocking(|| run_powershell_warm(vm_script))
         .await
-        .map_err(|e| format!("VM query task failed: {}", e))??;
-    if vm_json.is_empty() || vm_json == "null" {
-        return Ok(vec![]);
+        .map_err(|e| format!("VM query task failed: {}", e))?;
+    // 실패했거나 비었는데 권한이 없으면 원인은 권한이다(모듈 미설치는 그 문구를 그대로 둔다).
+    let vm_json = match res {
+        Err(e) if e.contains("Hyper-V PowerShell 모듈") => return Err(e),
+        Err(_) if !has_hyperv_rights() => return Err("HD_NO_HYPERV_RIGHTS".into()),
+        Err(e) => return Err(e),
+        Ok(j) => j,
+    };
+    if vm_json.is_empty() || vm_json == "null" || vm_json == "[]" {
+        return if has_hyperv_rights() { Ok(vec![]) } else { Err("HD_NO_HYPERV_RIGHTS".into()) };
     }
 
     #[derive(serde::Deserialize)]
@@ -394,8 +499,8 @@ pub async fn get_vms() -> Result<Vec<VmInfo>, String> {
 #[tauri::command]
 pub async fn get_vm_ip(name: String) -> Result<String, String> {
     let ip_script = format!(
-        r#"(Get-VMNetworkAdapter -VMName '{}' | Where-Object {{ $_.IPAddresses.Count -gt 0 }} | Select-Object -ExpandProperty IPAddresses) -join ','"#,
-        ps_escape(&name)
+        r#"{}(Get-VMNetworkAdapter -VM $vm | Where-Object {{ $_.IPAddresses.Count -gt 0 }} | Select-Object -ExpandProperty IPAddresses) -join ','"#,
+        ps_select_vm(&name)
     );
     // spawn_blocking so this blocking mutex+I/O call never runs directly on a
     // Tokio async worker thread (that pool is small and fixed-size; parking it
@@ -440,19 +545,21 @@ pub async fn create_vm(
             r#"
         $iso = '{}'
         if (-not (Test-Path -LiteralPath $iso)) {{ Write-Error "ISO 파일을 찾을 수 없습니다: $iso"; exit 1 }}
-        Set-VMDvdDrive -VMName '{}' -Path $iso -ErrorAction Stop
+        # 2세대 VM은 DVD 드라이브 없이 만들어진다 — 있으면 바꾸고 없으면 붙인다.
+        $dvd = Get-VMDvdDrive -VM $vm | Select-Object -First 1
+        if ($dvd) {{ $dvd | Set-VMDvdDrive -Path $iso -ErrorAction Stop }}
+        else {{ $dvd = Add-VMDvdDrive -VM $vm -Path $iso -Passthru -ErrorAction Stop }}
         if ({} -eq 2) {{
-            $dvd = Get-VMDvdDrive -VMName '{}'
-            Set-VMFirmware -VMName '{}' -FirstBootDevice $dvd -ErrorAction SilentlyContinue
+            Set-VMFirmware -VM $vm -FirstBootDevice $dvd -ErrorAction SilentlyContinue
         }}"#,
-            safe_iso, safe_name, gen, safe_name, safe_name
+            safe_iso, gen
         )
     };
 
     let script = format!(
         r#"
-        if (Get-VM -Name '{name}' -ErrorAction SilentlyContinue) {{ Write-Error '같은 이름의 VM이 이미 존재합니다.'; exit 1 }}
-        $vmHost = Get-VMHost
+        if (@(Hyper-V\Get-VM | Where-Object {{ $_.Name -eq '{name}' }}).Count -gt 0) {{ Write-Error '같은 이름의 VM이 이미 존재합니다.'; exit 1 }}
+        $vmHost = Hyper-V\Get-VMHost
         $vhdDir = $vmHost.VirtualHardDiskPath
         if (-not (Test-Path -LiteralPath $vhdDir)) {{ New-Item -ItemType Directory -Path $vhdDir -Force | Out-Null }}
         $vhdPath = Join-Path $vhdDir '{name}.vhdx'
@@ -465,8 +572,8 @@ pub async fn create_vm(
             NewVHDSizeBytes = {disk}GB
         }}
         {switch_clause}
-        New-VM @params -ErrorAction Stop | Out-Null
-        Set-VMProcessor -VMName '{name}' -Count {cpu} -ErrorAction Stop
+        $vm = Hyper-V\New-VM @params -ErrorAction Stop
+        Set-VMProcessor -VM $vm -Count {cpu} -ErrorAction Stop
         {iso_clause}
     "#,
         name = safe_name,
@@ -484,31 +591,31 @@ pub async fn create_vm(
 
 #[tauri::command]
 pub async fn start_vm(name: String) -> Result<(), String> {
-    run_powershell(&format!("Start-VM -Name '{}'", ps_escape(&name)))?;
+    run_powershell(&format!("{}Hyper-V\\Start-VM -VM $vm", ps_select_vm(&name)))?;
     Ok(())
 }
 
 #[tauri::command]
 pub async fn stop_vm(name: String) -> Result<(), String> {
-    run_powershell(&format!("Stop-VM -Name '{}' -Force", ps_escape(&name)))?;
+    run_powershell(&format!("{}Hyper-V\\Stop-VM -VM $vm -Force", ps_select_vm(&name)))?;
     Ok(())
 }
 
 #[tauri::command]
 pub async fn save_vm(name: String) -> Result<(), String> {
-    run_powershell(&format!("Save-VM -Name '{}'", ps_escape(&name)))?;
+    run_powershell(&format!("{}Save-VM -VM $vm", ps_select_vm(&name)))?;
     Ok(())
 }
 
 #[tauri::command]
 pub async fn resume_vm(name: String) -> Result<(), String> {
-    run_powershell(&format!("Resume-VM -Name '{}'", ps_escape(&name)))?;
+    run_powershell(&format!("{}Resume-VM -VM $vm", ps_select_vm(&name)))?;
     Ok(())
 }
 
 #[tauri::command]
 pub async fn pause_vm(name: String) -> Result<(), String> {
-    run_powershell(&format!("Suspend-VM -Name '{}'", ps_escape(&name)))?;
+    run_powershell(&format!("{}Hyper-V\\Suspend-VM -VM $vm", ps_select_vm(&name)))?;
     Ok(())
 }
 
@@ -687,6 +794,65 @@ fn ensure_vmconnect_keyboard_remote() -> bool {
     }
 }
 
+/// 이 프로세스의 토큰이 `sid`(문자열) 그룹에 **활성으로** 속하나. UAC로 걸러진 관리자 토큰의
+/// Administrators는 deny-only라 false다 — 승격 없이 Hyper-V를 못 쓰는 상태와 정확히 같다.
+fn token_in_group(sid: &str) -> bool {
+    use windows::core::HSTRING;
+    use windows::Win32::Foundation::{HLOCAL, LocalFree, BOOL};
+    use windows::Win32::Security::{CheckTokenMembership, PSID};
+    use windows::Win32::Security::Authorization::ConvertStringSidToSidW;
+    unsafe {
+        let mut psid = PSID::default();
+        if ConvertStringSidToSidW(&HSTRING::from(sid), &mut psid).is_err() { return false; }
+        let mut member = BOOL(0);
+        let ok = CheckTokenMembership(None, psid, &mut member).is_ok() && member.as_bool();
+        let _ = LocalFree(HLOCAL(psid.0));
+        ok
+    }
+}
+
+/// Hyper-V를 쓸 권한이 있나 — 승격된 관리자이거나 Hyper-V Administrators(S-1-5-32-578).
+/// 예전엔 PowerShell(`[Security.Principal…]::GetCurrent()`)로 봤는데 CLM에서 막힌다.
+fn has_hyperv_rights() -> bool {
+    token_in_group("S-1-5-32-544") || token_in_group("S-1-5-32-578")
+}
+
+/// 현재 사용자 SID 문자열(`S-1-5-21-…`).
+fn current_user_sid() -> Option<String> {
+    use windows::Win32::Foundation::{CloseHandle, HANDLE, HLOCAL, LocalFree};
+    use windows::Win32::Security::{GetTokenInformation, TokenUser, TOKEN_QUERY, TOKEN_USER};
+    use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
+    use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+    use windows::core::PWSTR;
+    unsafe {
+        let mut token = HANDLE::default();
+        OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).ok()?;
+        let mut len = 0u32;
+        let _ = GetTokenInformation(token, TokenUser, None, 0, &mut len);
+        let mut buf = vec![0u8; len as usize];
+        let got = GetTokenInformation(token, TokenUser, Some(buf.as_mut_ptr() as *mut _), len, &mut len);
+        let _ = CloseHandle(token);
+        got.ok()?;
+        let user = &*(buf.as_ptr() as *const TOKEN_USER);
+        let mut s = PWSTR::null();
+        ConvertSidToStringSidW(user.User.Sid, &mut s).ok()?;
+        let out = s.to_string().ok();
+        let _ = LocalFree(HLOCAL(s.0 as *mut _));
+        out
+    }
+}
+
+/// 승격된 PowerShell에 넘길 명령 — `-EncodedCommand`는 UTF-16LE의 base64다.
+/// SID는 `S-1-…`(숫자·하이픈)만 받아 문자열 주입 여지가 없다.
+fn grant_rights_encoded_command(sid: &str) -> Option<String> {
+    if !sid.starts_with("S-1-") || !sid.chars().all(|c| c.is_ascii_digit() || c == '-' || c == 'S') { return None; }
+    let cmd = format!(
+        "try {{ Add-LocalGroupMember -SID S-1-5-32-578 -Member '{sid}' -ErrorAction Stop }} catch {{ if ($_.FullyQualifiedErrorId -notlike 'MemberExists*') {{ exit 1 }} }}"
+    );
+    let utf16: Vec<u8> = cmd.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
+    Some(b64(&utf16))
+}
+
 /// 지금 사용자를 로컬 Hyper-V Administrators(S-1-5-32-578)에 넣는다 — UAC 승인 1회.
 /// 앱 자체를 관리자로 띄우는 대신 이걸 쓰는 이유: MSIX는 `requireAdministrator`면 실행이 안
 /// 되고(CLAUDE.md), 그룹은 한 번 넣으면 영구라 매 실행 UAC가 없다. 새 그룹은 **다시 로그인해야**
@@ -694,16 +860,17 @@ fn ensure_vmconnect_keyboard_remote() -> bool {
 /// 계정을 넣으면 승격된 쪽의 `$env:USERNAME`은 그 관리자라서다. 그룹도 SID로 지정한다(이름은 OS 언어별).
 #[tauri::command]
 pub async fn grant_hyperv_rights() -> Result<(), String> {
-    let script = r#"
-        $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-        $cmd = 'try {{ Add-LocalGroupMember -SID S-1-5-32-578 -Member ''{0}'' -ErrorAction Stop }} catch {{ if ($_.FullyQualifiedErrorId -notlike ''MemberExists*'') {{ exit 1 }} }}' -f $sid
-        $enc = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($cmd))
-        try {
-            $p = Start-Process powershell.exe -Verb RunAs -WindowStyle Hidden -Wait -PassThru -ArgumentList "-NoProfile -NonInteractive -EncodedCommand $enc"
-        } catch { Write-Error "HD_GRANT_CANCELLED"; exit 1 }
-        if ($p.ExitCode -ne 0) { Write-Error "HD_GRANT_FAILED"; exit 1 }
-    "#;
-    tokio::task::spawn_blocking(move || run_powershell(script))
+    // SID·인코딩은 Rust에서 만든다 — PowerShell로 하면 CLM에서 막힌다(ps_preamble 위 주석).
+    let enc = current_user_sid()
+        .and_then(|sid| grant_rights_encoded_command(&sid))
+        .ok_or_else(|| "HD_GRANT_FAILED".to_string())?;
+    let script = format!(r#"
+        try {{
+            $p = Start-Process powershell.exe -Verb RunAs -WindowStyle Hidden -Wait -PassThru -ArgumentList "-NoProfile -NonInteractive -EncodedCommand {enc}"
+        }} catch {{ Write-Error "HD_GRANT_CANCELLED"; exit 1 }}
+        if ($p.ExitCode -ne 0) {{ Write-Error "HD_GRANT_FAILED"; exit 1 }}
+    "#);
+    tokio::task::spawn_blocking(move || run_powershell(&script))
         .await
         .map_err(|e| e.to_string())?
         .map(|_| ())
@@ -719,11 +886,11 @@ pub async fn connect_console(app: AppHandle, name: String) -> Result<u32, String
     }
     // Hyper-V 관리 도구가 없는 PC(Windows Home, 기능 일부만 켠 경우)엔 vmconnect.exe가 없다.
     // 원시 OS 오류 대신 프론트가 분류할 수 있는 표식으로 돌려준다(error-utils.ts).
-    let exe = std::path::Path::new("C:\\Windows\\System32\\vmconnect.exe");
+    let exe = system32("vmconnect.exe");
     if !exe.exists() {
         return Err("HD_NO_VMCONNECT".to_string());
     }
-    let child = Command::new(exe)
+    let child = Command::new(&exe)
         .args(["localhost", &name])
         .spawn()
         .map_err(|e| format!("Failed to launch vmconnect: {}", e))?;
@@ -764,7 +931,10 @@ async fn check_host_health(host: &str, protocol: &str) -> Option<u32> {
     let (hostname, port) = if let Some(idx) = host.rfind(':') {
         let port_str = &host[idx + 1..];
         if port_str.chars().all(|c| c.is_ascii_digit()) {
-            (&host[..idx], port_str.parse::<u16>().unwrap_or(443))
+            // 잘못 친 포트(실측: mstsc 기록에 남은 `…:4500112`)는 443으로 바꿔 재지 말고 오프라인으로 본다 —
+            // 예전엔 443이 열린 서버면 "온라인"으로 떠서, 정작 연결은 실패했다.
+            let Ok(port) = port_str.parse::<u16>() else { return None };
+            (&host[..idx], port)
         } else {
             (host.as_str(), if protocol.to_uppercase() == "HORIZON" { 443 } else { 3389 })
         }
@@ -793,9 +963,8 @@ fn scan_horizon_servers() -> Vec<RemoteHost> {
     let mut detected = Vec::new();
     let hkcu = RegKey::predef(HKEY_CURRENT_USER);
     
-    // Scan both VMware and Omnissa (New Branding) paths
+    // Omnissa만 지원한다 — VMware 브랜드 클라이언트는 2026-11-28 지원에서 뺐다.
     let paths = [
-        r#"Software\VMware, Inc.\VMware Horizon View Client\Servers"#,
         r#"Software\Omnissa\Omnissa Horizon Client\Servers"#,
     ];
 
@@ -1190,14 +1359,14 @@ pub async fn update_remote_host(app: AppHandle, id: String, name: String, host: 
 
 #[tauri::command]
 pub async fn set_vm_memory(name: String, memory_gb: u32) -> Result<(), String> {
-    let script = format!("Set-VMMemory -VMName '{}' -StartupBytes {}GB", ps_escape(&name), memory_gb);
+    let script = format!("{}Set-VMMemory -VM $vm -StartupBytes {}GB", ps_select_vm(&name), memory_gb);
     run_powershell(&script)?;
     Ok(())
 }
 
 #[tauri::command]
 pub async fn set_vm_processors(name: String, processors: u32) -> Result<(), String> {
-    let script = format!("Set-VMProcessor -VMName '{}' -Count {}", ps_escape(&name), processors);
+    let script = format!("{}Set-VMProcessor -VM $vm -Count {}", ps_select_vm(&name), processors);
     run_powershell(&script)?;
     Ok(())
 }
@@ -1206,8 +1375,6 @@ pub async fn set_vm_processors(name: String, processors: u32) -> Result<(), Stri
 pub async fn get_horizon_path() -> String {
     let paths = vec![
         r"C:\Program Files\Omnissa\Omnissa Horizon Client\horizon-client.exe",
-        r"C:\Program Files\VMware\VMware Horizon View Client\vmware-view.exe",
-        r"C:\Program Files (x86)\VMware\VMware Horizon View Client\vmware-view.exe",
     ];
 
     for path in paths {
@@ -1215,7 +1382,27 @@ pub async fn get_horizon_path() -> String {
             return path.to_string();
         }
     }
-    "".to_string()
+    // 기본 위치가 아닌 곳(D: 등)에 설치한 경우 — 클라이언트가 등록한 `horizon-client:` 프로토콜
+    // 처리기에 실제 경로가 있다(값 예: `"C:\…\horizon-client.exe" "%1"`).
+    horizon_path_from_protocol().unwrap_or_default()
+}
+
+fn horizon_path_from_protocol() -> Option<String> {
+    let cmd: String = RegKey::predef(winreg::enums::HKEY_CLASSES_ROOT)
+        .open_subkey(r"horizon-client\shell\open\command").ok()?
+        .get_value("").ok()?;
+    let exe = exe_from_command(&cmd)?;
+    (exe.to_lowercase().ends_with("horizon-client.exe") && std::path::Path::new(&exe).exists()).then_some(exe)
+}
+
+/// 셸 명령 문자열에서 실행 파일 경로만 — `"C:\a b\x.exe" "%1"` → `C:\a b\x.exe`.
+fn exe_from_command(cmd: &str) -> Option<String> {
+    let cmd = cmd.trim();
+    let exe = match cmd.strip_prefix('"') {
+        Some(rest) => &rest[..rest.find('"')?],
+        None => cmd.split_whitespace().next()?,
+    };
+    (!exe.is_empty()).then(|| exe.to_string())
 }
 
 #[tauri::command]
@@ -1256,10 +1443,9 @@ pub struct VmSnapshot {
 
 #[tauri::command]
 pub async fn list_snapshots(vm_name: String) -> Result<Vec<VmSnapshot>, String> {
-    let safe_vm = ps_escape(&vm_name);
     let script = format!(
-        r#"Get-VMSnapshot -VMName '{}' -ErrorAction Stop | Select-Object Id,Name,VMName,@{{N='CreationTime';E={{$_.CreationTime.ToString('yyyy-MM-dd HH:mm')}}}},SnapshotType | ConvertTo-Json -Depth 2"#,
-        safe_vm
+        r#"{}Get-VMSnapshot -VM $vm -ErrorAction Stop | Select-Object @{{N='Id';E={{"$($_.Id)"}}}},Name,VMName,@{{N='CreationTime';E={{$_.CreationTime.ToString('yyyy-MM-dd HH:mm')}}}},@{{N='SnapshotType';E={{"$($_.SnapshotType)"}}}} | ConvertTo-Json -Depth 2"#,
+        ps_select_vm(&vm_name)
     );
     let out = tokio::task::spawn_blocking(move || run_powershell_warm(&script))
         .await
@@ -1303,24 +1489,23 @@ pub async fn list_snapshots(vm_name: String) -> Result<Vec<VmSnapshot>, String> 
 
 #[tauri::command]
 pub async fn create_snapshot(vm_name: String, snapshot_name: String) -> Result<(), String> {
-    let safe_vm = ps_escape(&vm_name);
-    let safe_name = ps_escape(&snapshot_name);
+    // -SnapshotName은 새 이름(와일드카드 아님)이라 그대로 넘긴다.
     let script = if snapshot_name.is_empty() {
-        format!("Checkpoint-VM -Name '{}'", safe_vm)
+        format!("{}Checkpoint-VM -VM $vm", ps_select_vm(&vm_name))
     } else {
-        format!("Checkpoint-VM -Name '{}' -SnapshotName '{}'", safe_vm, safe_name)
+        format!("{}Checkpoint-VM -VM $vm -SnapshotName '{}'", ps_select_vm(&vm_name), ps_escape(&snapshot_name))
     };
+    let before = worker_snapshot_count(&vm_name).await;
     run_powershell(&script)?;
+    wait_snapshot_added(&vm_name, before).await;
     Ok(())
 }
 
 #[tauri::command]
 pub async fn restore_snapshot(vm_name: String, snapshot_name: String) -> Result<(), String> {
-    let safe_vm = ps_escape(&vm_name);
-    let safe_name = ps_escape(&snapshot_name);
     let script = format!(
-        "Restore-VMSnapshot -VMName '{}' -Name '{}' -Confirm:$false",
-        safe_vm, safe_name
+        "{}{}$snap | Restore-VMSnapshot -Confirm:$false",
+        ps_select_vm(&vm_name), ps_select_snapshot(&snapshot_name)
     );
     run_powershell(&script)?;
     Ok(())
@@ -1328,14 +1513,64 @@ pub async fn restore_snapshot(vm_name: String, snapshot_name: String) -> Result<
 
 #[tauri::command]
 pub async fn delete_snapshot(vm_name: String, snapshot_name: String) -> Result<(), String> {
-    let safe_vm = ps_escape(&vm_name);
-    let safe_name = ps_escape(&snapshot_name);
     let script = format!(
-        "Remove-VMSnapshot -VMName '{}' -Name '{}' -Confirm:$false",
-        safe_vm, safe_name
+        "{}{}$snap | Remove-VMSnapshot -Confirm:$false",
+        ps_select_vm(&vm_name), ps_select_snapshot(&snapshot_name)
     );
     run_powershell(&script)?;
+    wait_snapshot_gone(&vm_name, &snapshot_name).await;
     Ok(())
+}
+
+/// 삭제는 콜드 프로세스가 하고 목록은 워커가 읽는데, 워커 쪽엔 지운 체크포인트가 **약 2.5초**
+/// 더 보인다(실측 2026-11-28, `bracket_named_vm_round_trip`). 화면은 삭제 직후 목록을 다시 읽으므로
+/// 그대로 두면 지운 항목이 수동 새로고침 전까지 남아 있었다. 워커에서도 사라질 때까지(최대 8초) 기다린다.
+async fn wait_snapshot_gone(vm_name: &str, snapshot_name: &str) {
+    let script = format!(
+        "{}@(Get-VMSnapshot -VM $vm | Where-Object {{ $_.Name -eq '{}' }}).Count",
+        ps_select_vm(vm_name), ps_escape(snapshot_name)
+    );
+    wait_worker_count(script, |n| n == 0).await;
+}
+
+/// 워커가 본 체크포인트 수. 실패하면 None.
+async fn worker_snapshot_count(vm_name: &str) -> Option<usize> {
+    if PS_WORKER_DISABLED.load(std::sync::atomic::Ordering::Relaxed) { return None; } // wait_worker_count 참고
+    let script = format!("{}@(Get-VMSnapshot -VM $vm).Count", ps_select_vm(vm_name));
+    let out = tokio::task::spawn_blocking(move || run_powershell_warm(&script)).await.ok()?.ok()?;
+    out.trim().parse().ok()
+}
+
+/// 생성도 같은 지연이 있다(실측: 만든 직후 워커 목록 0개) — 워커 쪽 수가 늘 때까지 기다린다.
+async fn wait_snapshot_added(vm_name: &str, before: Option<usize>) {
+    let Some(before) = before else { return };
+    let script = format!("{}@(Get-VMSnapshot -VM $vm).Count", ps_select_vm(vm_name));
+    wait_worker_count(script, move |n| n > before).await;
+}
+
+/// 워커로 개수 스크립트를 돌려 `done`이 참이 될 때까지(최대 8초) 기다린다.
+///
+/// 워커가 꺼진 PC(CLM)에선 기다리지 않는다 — 지연은 워커(상주 프로세스)와 쓰기(콜드 프로세스)
+/// 사이의 문제라 읽기도 콜드면 생기지 않고, 그 상태로 돌면 회당 1.3초짜리 콜드 실행이 최대 32번
+/// 쌓인다. 조회가 두 번 연속 실패해도(VM이 사라짐 등) 기다릴 근거가 없으니 그만둔다.
+async fn wait_worker_count(script: String, done: impl Fn(usize) -> bool) {
+    let mut errors = 0;
+    for _ in 0..32 {
+        if PS_WORKER_DISABLED.load(std::sync::atomic::Ordering::Relaxed) { return; }
+        let s = script.clone();
+        let out = tokio::task::spawn_blocking(move || run_powershell_warm(&s)).await;
+        match out {
+            Ok(Ok(c)) => {
+                errors = 0;
+                if c.trim().parse::<usize>().is_ok_and(&done) { return; }
+            }
+            _ => {
+                errors += 1;
+                if errors >= 2 { return; }
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
 }
 
 // ─── VM Memo commands ─────────────────────────────────────────────────────────
@@ -1961,7 +2196,7 @@ pub async fn get_hyper_v_events(max_events: Option<u32>) -> Result<Vec<crate::mo
             try {{
                 $events += Get-WinEvent -LogName $log -MaxEvents {} -ErrorAction SilentlyContinue |
                     ForEach-Object {{
-                        [PSCustomObject]@{{
+                        New-Object PSObject -Property @{{
                             TimeCreated = $_.TimeCreated.ToString('yyyy-MM-dd HH:mm:ss')
                             Level = switch ([int]$_.Level) {{
                                 1       {{ 'error' }}
@@ -2015,21 +2250,21 @@ pub async fn get_hyper_v_events(max_events: Option<u32>) -> Result<Vec<crate::mo
 
 #[tauri::command]
 pub async fn get_vm_checkpoints(name: String) -> Result<Vec<crate::models::VmCheckpoint>, String> {
-    let safe = ps_escape(&name);
     let script = format!(r#"
-        $snaps = Get-VMSnapshot -VMName '{}' -ErrorAction SilentlyContinue
+        {}
+        $snaps = Get-VMSnapshot -VM $vm -ErrorAction SilentlyContinue
         if (!$snaps) {{ '[]'; return }}
         $result = $snaps | ForEach-Object {{
-            [PSCustomObject]@{{
+            New-Object PSObject -Property @{{
                 Name = $_.Name
                 VMName = $_.VMName
                 CreationTime = $_.CreationTime.ToString('yyyy-MM-dd HH:mm:ss')
-                CheckpointType = $_.SnapshotType.ToString()
+                CheckpointType = "$($_.SnapshotType)"
                 ParentCheckpointName = if ($_.ParentSnapshotName) {{ $_.ParentSnapshotName }} else {{ '' }}
             }}
         }}
         ConvertTo-Json -InputObject @($result) -Depth 3 -Compress
-    "#, safe);
+    "#, ps_select_vm(&name));
 
     let json = tokio::task::spawn_blocking(move || run_powershell_warm(&script))
         .await
@@ -2071,27 +2306,28 @@ pub async fn get_vm_checkpoints(name: String) -> Result<Vec<crate::models::VmChe
 #[tauri::command]
 pub async fn checkpoint_vm(name: String, snapshot_name: String) -> Result<(), String> {
     let script = format!(
-        "Checkpoint-VM -Name '{}' -SnapshotName '{}'",
-        ps_escape(&name),
+        "{}Checkpoint-VM -VM $vm -SnapshotName '{}'",
+        ps_select_vm(&name),
         ps_escape(&snapshot_name)
     );
+    let before = worker_snapshot_count(&name).await;
     run_powershell(&script)?;
+    wait_snapshot_added(&name, before).await;
     Ok(())
 }
 
 #[tauri::command]
 pub async fn restore_vm_checkpoint(vm_name: String, checkpoint_name: String) -> Result<(), String> {
-    let safe_vm = ps_escape(&vm_name);
-    let safe_snap = ps_escape(&checkpoint_name);
     let script = format!(r#"
-        $vm = Get-VM -Name '{}' -ErrorAction Stop
+        {}
+        {}
         if ($vm.State -eq 'Running') {{
-            Stop-VM -Name '{}' -Force -ErrorAction Stop
+            Hyper-V\Stop-VM -VM $vm -Force -ErrorAction Stop
             $w = 0
-            while ((Get-VM -Name '{}').State -ne 'Off' -and $w -lt 30) {{ Start-Sleep 1; $w++ }}
+            while ((Hyper-V\Get-VM -Id $vm.Id).State -ne 'Off' -and $w -lt 30) {{ Start-Sleep 1; $w++ }}
         }}
-        Restore-VMSnapshot -VMName '{}' -Name '{}' -Confirm:$false
-    "#, safe_vm, safe_vm, safe_vm, safe_vm, safe_snap);
+        $snap | Restore-VMSnapshot -Confirm:$false
+    "#, ps_select_vm(&vm_name), ps_select_snapshot(&checkpoint_name));
     run_powershell(&script)?;
     Ok(())
 }
@@ -2099,11 +2335,12 @@ pub async fn restore_vm_checkpoint(vm_name: String, checkpoint_name: String) -> 
 #[tauri::command]
 pub async fn delete_vm_checkpoint(vm_name: String, checkpoint_name: String) -> Result<(), String> {
     let script = format!(
-        "Remove-VMSnapshot -VMName '{}' -Name '{}' -Confirm:$false",
-        ps_escape(&vm_name),
-        ps_escape(&checkpoint_name)
+        "{}{}$snap | Remove-VMSnapshot -Confirm:$false",
+        ps_select_vm(&vm_name),
+        ps_select_snapshot(&checkpoint_name)
     );
     run_powershell(&script)?;
+    wait_snapshot_gone(&vm_name, &checkpoint_name).await;
     Ok(())
 }
 
@@ -2114,21 +2351,26 @@ pub async fn delete_vm_checkpoint(vm_name: String, checkpoint_name: String) -> R
 /// eating host disk. Warm worker — it's a fast, UI-triggered read.
 #[tauri::command]
 pub async fn get_vm_disk_info(name: String) -> Result<Vec<crate::models::VmDiskEntry>, String> {
-    let safe = ps_escape(&name);
     let script = format!(r#"
-        $disks = Get-VMHardDiskDrive -VMName '{}' -ErrorAction Stop
+        {}
+        $disks = Get-VMHardDiskDrive -VM $vm -ErrorAction Stop
         $chain = @()
         foreach ($d in $disks) {{
             $p = $d.Path
             while ($p) {{
                 $vhd = Get-VHD -Path $p -ErrorAction SilentlyContinue
-                if (-not $vhd) {{ break }}
-                $chain += [PSCustomObject]@{{
+                if (-not $vhd) {{
+                    # 파일이 없거나 못 여는 디스크도 목록에 남긴다 — 예전엔 조용히 빠져서 디스크가
+                    # 하나뿐인 VM은 "디스크 없음"처럼 보였다(실측: 지워진 vhdx를 가리키는 VM).
+                    $chain += New-Object PSObject -Property @{{ Path = $p; DiskType = 'Missing'; FileSize = [long]0; MaxSize = [long]0; IsCheckpoint = $false }}
+                    break
+                }}
+                $chain += New-Object PSObject -Property @{{
                     Path = $vhd.Path
-                    DiskType = $vhd.VhdType.ToString()
+                    DiskType = "$($vhd.VhdType)"
                     FileSize = [long]$vhd.FileSize
                     MaxSize = [long]$vhd.Size
-                    IsCheckpoint = ($vhd.VhdType.ToString() -eq 'Differencing')
+                    IsCheckpoint = ("$($vhd.VhdType)" -eq 'Differencing')
                 }}
                 $p = $vhd.ParentPath
             }}
@@ -2136,7 +2378,7 @@ pub async fn get_vm_disk_info(name: String) -> Result<Vec<crate::models::VmDiskE
         # 디스크 1개·체크포인트 없는 VM(가장 흔한 구성)도 배열로 나간다 — 예전 `-AsArray`는
         # 5.1에 없어서 정확히 1개일 때만 실패했고, 그 VM은 디스크 섹션이 통째로 비었다.
         ConvertTo-Json -InputObject @($chain) -Depth 2 -Compress
-    "#, safe);
+    "#, ps_select_vm(&name));
 
     let json = tokio::task::spawn_blocking(move || run_powershell_warm(&script))
         .await
@@ -2177,14 +2419,13 @@ pub async fn get_vm_disk_info(name: String) -> Result<Vec<crate::models::VmDiskE
 /// Fixed disks are skipped (can't be compacted).
 #[tauri::command]
 pub async fn compact_vm_disk(name: String) -> Result<u64, String> {
-    let safe = ps_escape(&name);
     let script = format!(r#"
-        $vm = Get-VM -Name '{}' -ErrorAction Stop
+        {}
         if ($vm.State -ne 'Off') {{
             Write-Error 'VM이 실행 중입니다. 디스크를 압축하려면 먼저 VM을 종료하세요.'
             exit 1
         }}
-        $disks = Get-VMHardDiskDrive -VMName '{}' -ErrorAction Stop
+        $disks = Get-VMHardDiskDrive -VM $vm -ErrorAction Stop
         $freed = [long]0
         foreach ($d in $disks) {{
             $p = $d.Path
@@ -2193,7 +2434,7 @@ pub async fn compact_vm_disk(name: String) -> Result<u64, String> {
                 if (-not $vhd) {{ break }}
                 $parent = $vhd.ParentPath
                 # Fixed disks have nothing to reclaim; skip.
-                if ($vhd.VhdType.ToString() -ne 'Fixed') {{
+                if ("$($vhd.VhdType)" -ne 'Fixed') {{
                     $before = [long]$vhd.FileSize
                     $mounted = $false
                     try {{
@@ -2213,7 +2454,7 @@ pub async fn compact_vm_disk(name: String) -> Result<u64, String> {
             }}
         }}
         $freed
-    "#, safe, safe);
+    "#, ps_select_vm(&name));
 
     let out = run_powershell(&script)?;
     out.trim().parse::<u64>().map_err(|_| format!("압축 결과를 해석하지 못했습니다: {}", out))
@@ -2229,42 +2470,39 @@ pub async fn compact_vm_disk(name: String) -> Result<u64, String> {
 /// Returns bytes reclaimed.
 #[tauri::command]
 pub async fn convert_vm_disk_to_dynamic(name: String) -> Result<u64, String> {
-    let safe = ps_escape(&name);
     let script = format!(r#"
-        $vm = Get-VM -Name '{}' -ErrorAction Stop
+        {}
         if ($vm.State -ne 'Off') {{
             Write-Error 'VM이 실행 중입니다. 디스크를 변환하려면 먼저 VM을 종료하세요.'
             exit 1
         }}
-        if ((Get-VMSnapshot -VMName '{}' -ErrorAction SilentlyContinue | Measure-Object).Count -gt 0) {{
+        if ((Get-VMSnapshot -VM $vm -ErrorAction SilentlyContinue | Measure-Object).Count -gt 0) {{
             Write-Error '체크포인트가 있으면 변환할 수 없습니다. 스냅샷 페이지에서 먼저 삭제하세요.'
             exit 1
         }}
-        $drives = @(Get-VMHardDiskDrive -VMName '{}' -ErrorAction Stop)
+        $drives = @(Get-VMHardDiskDrive -VM $vm -ErrorAction Stop)
         $freed = [long]0
         foreach ($drv in $drives) {{
             $vhd = Get-VHD -Path $drv.Path -ErrorAction SilentlyContinue
             if (-not $vhd) {{ continue }}
-            if ($vhd.VhdType.ToString() -ne 'Fixed') {{ continue }}
+            if ("$($vhd.VhdType)" -ne 'Fixed') {{ continue }}
             $src = $vhd.Path
-            $dir = Split-Path $src -Parent
-            $stem = [System.IO.Path]::GetFileNameWithoutExtension($src)
-            $ext = [System.IO.Path]::GetExtension($src)
-            $dst = Join-Path $dir ($stem + '-dyn' + $ext)
-            if (Test-Path $dst) {{ Write-Error "변환 대상 파일이 이미 존재합니다: $dst"; exit 1 }}
+            $item = Get-Item -LiteralPath $src
+            $dst = Join-Path $item.DirectoryName ($item.BaseName + '-dyn' + $item.Extension)
+            if (Test-Path -LiteralPath $dst) {{ Write-Error "변환 대상 파일이 이미 존재합니다: $dst"; exit 1 }}
             $before = [long]$vhd.FileSize
             # Non-destructive copy first — source stays intact until this succeeds.
             Convert-VHD -Path $src -DestinationPath $dst -VHDType Dynamic -ErrorAction Stop
             # Re-point the SAME controller slot at the new dynamic disk, then drop
             # the fixed original. If Set fails, the VM still holds the untouched
             # source; if Remove fails, the source just lingers — never diskless.
-            Set-VMHardDiskDrive -VMName '{}' -ControllerType $drv.ControllerType -ControllerNumber $drv.ControllerNumber -ControllerLocation $drv.ControllerLocation -Path $dst -ErrorAction Stop
-            Remove-Item $src -Force -ErrorAction SilentlyContinue
+            $drv | Set-VMHardDiskDrive -Path $dst -ErrorAction Stop
+            Remove-Item -LiteralPath $src -Force -ErrorAction SilentlyContinue
             $after = [long](Get-VHD -Path $dst).FileSize
             if ($before -gt $after) {{ $freed += ($before - $after) }}
         }}
         $freed
-    "#, safe, safe, safe, safe);
+    "#, ps_select_vm(&name));
 
     let out = run_powershell(&script)?;
     out.trim().parse::<u64>().map_err(|_| format!("변환 결과를 해석하지 못했습니다: {}", out))
@@ -2276,9 +2514,9 @@ pub async fn get_vm_switches() -> Result<Vec<crate::models::VmSwitch>, String> {
         $switches = Get-VMSwitch -ErrorAction SilentlyContinue
         if (!$switches) { '[]'; return }
         $result = $switches | ForEach-Object {
-            [PSCustomObject]@{
+            New-Object PSObject -Property @{
                 Name = $_.Name
-                SwitchType = $_.SwitchType.ToString()
+                SwitchType = "$($_.SwitchType)"
                 NetAdapterName = if ($_.NetAdapterInterfaceDescription) { $_.NetAdapterInterfaceDescription } else { '' }
             }
         }
@@ -2321,7 +2559,7 @@ pub async fn get_vm_network_adapters() -> Result<Vec<crate::models::VmNetworkAda
         $adapters = Get-VMNetworkAdapter -VMName * -ErrorAction SilentlyContinue
         if (!$adapters) { '[]'; return }
         $result = $adapters | ForEach-Object {
-            [PSCustomObject]@{
+            New-Object PSObject -Property @{
                 VMName = $_.VMName
                 SwitchName = if ($_.SwitchName) { $_.SwitchName } else { '' }
             }
@@ -2364,6 +2602,95 @@ pub async fn get_vm_network_adapters() -> Result<Vec<crate::models::VmNetworkAda
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn grant_command_only_takes_a_real_sid() {
+        assert!(super::grant_rights_encoded_command("S-1-5-21-1-2-3-1001").is_some());
+        assert!(super::grant_rights_encoded_command("S-1-5-21'; Remove-Item C:\\ -Recurse; '").is_none());
+        assert!(super::grant_rights_encoded_command("").is_none());
+    }
+
+    #[test]
+    fn protocol_command_yields_the_exe() {
+        assert_eq!(super::exe_from_command(r#""C:\Program Files\X\horizon-client.exe" "%1""#).as_deref(),
+                   Some(r"C:\Program Files\X\horizon-client.exe"));
+        assert_eq!(super::exe_from_command(r"C:\x.exe %1").as_deref(), Some(r"C:\x.exe"));
+        assert_eq!(super::exe_from_command("   ").as_deref(), None);
+    }
+
+    /// CLM에선 출력 인코딩을 못 바꿔 OEM(CP949)으로 나온다 — 그걸 UTF-8로 읽으면 한글이 깨졌다.
+    #[test]
+    fn oem_output_is_decoded_when_not_utf8() {
+        assert_eq!(super::decode_ps_output("우분투 VM".as_bytes()), "우분투 VM");
+        // 이 테스트는 OEM 코드 페이지가 949(한국어 Windows)인 PC에서만 의미가 있다.
+        if unsafe { windows::Win32::Globalization::GetOEMCP() } == 949 {
+            let cp949: &[u8] = &[0xBF, 0xEC, 0xBA, 0xD0, 0xC5, 0xF5]; // "우분투"
+            assert_eq!(super::decode_ps_output(cp949), "우분투");
+        }
+    }
+
+    /// Rust 권한 판정이 예전 PowerShell 판정(IsInRole)과 같은 답을 내는가.
+    #[test]
+    fn rights_check_matches_powershell() {
+        let ps = super::run_powershell(
+            "$p = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent(); \
+             $p.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) -or $p.IsInRole([Security.Principal.SecurityIdentifier]'S-1-5-32-578')",
+        ).unwrap();
+        assert_eq!(super::has_hyperv_rights(), ps.trim().eq_ignore_ascii_case("true"));
+        let sid = super::current_user_sid().expect("sid");
+        let ps_sid = super::run_powershell("[Security.Principal.WindowsIdentity]::GetCurrent().User.Value").unwrap();
+        assert_eq!(sid, ps_sid.trim());
+    }
+
+    /// 실기기 프로브(수동, Hyper-V 권한 필요 — 임시 VM을 만들고 지운다):
+    /// `cargo test --lib bracket_named_vm -- --ignored --nocapture --test-threads=1`
+    /// `HD_TEST_FORCE_CLM=1`을 붙이면 같은 흐름을 제한 언어 모드에서 돌린다.
+    /// 이름에 `[ ]`가 든 VM을 앱의 실제 함수로 조회·설정·체크포인트·시작/종료한다.
+    #[tokio::test]
+    #[ignore]
+    async fn bracket_named_vm_round_trip() {
+        const NAME: &str = "hd-probe [x] 한글";
+        let cleanup = || super::run_powershell(&format!(
+            "Hyper-V\\Get-VM | Where-Object {{ $_.Name -eq '{}' }} | ForEach-Object {{ Hyper-V\\Stop-VM -VM $_ -TurnOff -Force -ErrorAction SilentlyContinue; Hyper-V\\Remove-VM -VM $_ -Force }}",
+            super::ps_escape(NAME)));
+        let _ = cleanup();
+        // 디스크 없는 2세대 VM(앱 create_vm은 vhdx를 만드니 여기선 직접 만든다).
+        let gen2_dvds = super::run_powershell(&format!(
+            "$v = Hyper-V\\New-VM -Name '{}' -NoVHD -MemoryStartupBytes 512MB -Generation 2; (Get-VMDvdDrive -VM $v | Measure-Object).Count",
+            super::ps_escape(NAME))).unwrap();
+        eprintln!("gen2 DVD drives after New-VM: {gen2_dvds}");
+
+        let result = async {
+            let vms = super::get_vms().await?;
+            let vm = vms.iter().find(|v| v.name == NAME).ok_or("get_vms에 안 보임")?;
+            eprintln!("listed: {} state={} uptime={}", vm.name, vm.state, vm.uptime);
+            super::set_vm_processors(NAME.into(), 2).await?;
+            super::set_vm_memory(NAME.into(), 1).await?;
+            super::create_snapshot(NAME.into(), "snap [1]".into()).await?;
+            let snaps = super::list_snapshots(NAME.into()).await?;
+            eprintln!("snapshots: {:?}", snaps.iter().map(|s| (&s.name, &s.snapshot_type)).collect::<Vec<_>>());
+            if snaps.len() != 1 { return Err(format!("체크포인트 {}개", snaps.len())); }
+            let cps = super::get_vm_checkpoints(NAME.into()).await?;
+            if cps.len() != 1 { return Err(format!("get_vm_checkpoints {}개", cps.len())); }
+            super::delete_snapshot(NAME.into(), "snap [1]".into()).await?;
+            // 화면처럼 삭제 직후 바로 목록을 읽어도 사라져 있어야 한다(wait_snapshot_gone).
+            if !super::list_snapshots(NAME.into()).await?.is_empty() { return Err("삭제 직후 목록에 남음".into()); }
+            match super::start_vm(NAME.into()).await {
+                Ok(()) => super::stop_vm(NAME.into()).await?,
+                // 호스트 메모리가 모자라면 시작 자체가 안 된다 — 이름으로 VM을 찾은 건 이미 증명됨.
+                Err(e) if e.contains("0x8007000E") => eprintln!("start skipped: host out of memory"),
+                Err(e) => return Err(e),
+            }
+            let disks = super::get_vm_disk_info(NAME.into()).await?;
+            eprintln!("disks: {}", disks.len());
+            // 없는 이름은 아무것도 건드리지 않고 표식으로 실패해야 한다.
+            let missing = super::start_vm("hd-probe [nope]".into()).await.unwrap_err();
+            if !missing.contains("HD_VM_NOT_FOUND") { return Err(format!("missing: {missing}")); }
+            Ok::<(), String>(())
+        }.await;
+        let _ = cleanup();
+        result.unwrap();
+    }
+
     /// 실기기 프로브(수동: `cargo test --lib hyperv_read_queries -- --ignored --nocapture`).
     /// Hyper-V **읽기 전용** 조회가 Windows PowerShell 5.1에서 실제로 데이터를 돌려주는가.
     /// 2026-10-22 전엔 이벤트는 채널 이름·문법·`-AsArray` 때문에 늘 비었고, 스위치·NIC·디스크는

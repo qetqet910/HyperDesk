@@ -53,10 +53,23 @@ describe("parseError", () => {
     expect(parseError("Connection timed out").titleKey).toBe("error.timeout.title");
   });
 
+  it("백엔드의 VM/체크포인트 선택 표식을 분류한다(commands.rs ps_select_vm)", () => {
+    expect(parseError("PowerShell error: HD_VM_NOT_FOUND\r\n위치 줄:1").titleKey).toBe("error.vmNotFound.title");
+    expect(parseError("PowerShell error: HD_VM_DUPLICATE_NAME").titleKey).toBe("error.vmDuplicate.title");
+    expect(parseError("PowerShell error: HD_SNAPSHOT_NOT_FOUND").titleKey).toBe("error.snapNotFound.title");
+    expect(parseError("PowerShell error: HD_SNAPSHOT_DUPLICATE_NAME").titleKey).toBe("error.snapDuplicate.title");
+  });
+
+  it("호스트 메모리 부족(0x8007000E)을 RAM 부족으로 분류한다 — 한국어 OS 원문 실측", () => {
+    expect(parseError("Start-VM : 시스템의 메모리가 부족하여 … Not enough memory resources are available to complete this operation.(0x8007000E).").titleKey)
+      .toBe("error.ram.title");
+  });
+
   it("돌려주는 키가 전부 사전에 실제로 존재한다", () => {
     const samples = [
       "Insufficient system resources", "0x800705AA", "Cannot find vm", "Access is denied",
       "already running", "timed out", "Hyper-V PowerShell 모듈", "unknown",
+      "HD_VM_NOT_FOUND", "HD_VM_DUPLICATE_NAME", "HD_SNAPSHOT_NOT_FOUND", "HD_SNAPSHOT_DUPLICATE_NAME", "0x8007000E",
     ];
     for (const s of samples) {
       const r = parseError(s);

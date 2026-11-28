@@ -61,5 +61,4 @@ npx license-checker --production --summary
 HyperDesk는 아래 제품과 연동하지만 해당 회사들과 제휴하거나 공식 파트너 관계에 있지 않습니다.
 
 - Microsoft, Windows, Hyper-V, 원격 데스크톱(Remote Desktop)은 Microsoft Corporation의 상표입니다.
-- VMware, VMware Horizon은 Broadcom Inc.의 상표입니다.
 - Omnissa, Omnissa Horizon은 Omnissa, LLC의 상표입니다.

@@ -504,9 +504,11 @@ fn framed_rect(x: i32, y: i32, w: i32, h: i32, offset_x: i32, offset: i32) -> Cu
 }
 
 /// Horizon(Omnissa) 프레임인가 — 클래스가 `HwndWrapper[Horizon.Client.UI;;GUID]` 꼴이다.
+/// VMware 브랜드 클라이언트는 지원하지 않는다(2026-11-28 결정 — Omnissa 8.16 설치본엔
+/// vmware 이름의 바이너리가 하나도 없다).
 fn is_horizon_class(class_name: &str) -> bool {
     let c = class_name.to_lowercase();
-    c.contains("horizon") || c.contains("omnissa") || c.contains("vmware")
+    c.contains("horizon") || c.contains("omnissa")
 }
 
 /// mstsc 세션 창인가(클래스로 판단 — RDP 맞춤 창은 테두리가 없다).
@@ -523,7 +525,6 @@ fn get_offset(class_name: &str) -> i32 {
     } else if lower_class.contains("blast") ||
               lower_class.contains("vmui") || 
               lower_class.contains("tclient") ||
-              lower_class.contains("vmware-view") ||
               lower_class.contains("omnissa") {
         HORIZON_OFFSET
     } else if lower_class.contains("tscshellcontainerclass") {
@@ -621,6 +622,31 @@ fn title_dialog_visible(needle: &str) -> bool {
         BOOL::from(true)
     }
     let mut p = P { needle, found: false };
+    unsafe { let _ = EnumWindows(Some(cb), LPARAM(&mut p as *mut P as isize)); }
+    p.found
+}
+
+/// mstsc(`pid`)가 사용자 응답을 기다리는 대화상자를 띄우고 있나 — 첫 접속의 "보안 경고",
+/// 인증서 경고 등. 실측(2026-11-28): 그동안 세션 창 `TscShellContainerClass`는 **숨겨진 채**
+/// 존재하고 보이는 건 `#32770` + 그 오너 `TSC_POPUP_PARENT_WNDCLASS`뿐이다. 헌트는 보이는 창만
+/// 받으므로 이 시간도 20초 기한을 깎아먹었고, 넘기면 swallow-failure 뒤 세션이 슬롯 밖에 떴다.
+fn pid_prompt_visible(pid: u32) -> bool {
+    struct P { pid: u32, found: bool }
+    extern "system" fn cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let p = unsafe { &mut *(lparam.0 as *mut P) };
+        unsafe {
+            let mut pid = 0u32;
+            let _ = GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            if pid != p.pid || !IsWindowVisible(hwnd).as_bool() { return BOOL::from(true); }
+            let mut buf = [0u16; 64];
+            let len = GetClassNameW(hwnd, &mut buf);
+            let class = String::from_utf16_lossy(&buf[..len.max(0) as usize]);
+            if class == "#32770" || class == "TSC_POPUP_PARENT_WNDCLASS" { p.found = true; return BOOL::from(false); }
+        }
+        BOOL::from(true)
+    }
+    if pid == 0 { return false; }
+    let mut p = P { pid, found: false };
     unsafe { let _ = EnumWindows(Some(cb), LPARAM(&mut p as *mut P as isize)); }
     p.found
 }
@@ -979,6 +1005,11 @@ extern "system" fn enum_windows_callback(hwnd: HWND, lparam: LPARAM) -> BOOL {
              // console frame wins over the small transient "connecting" popup,
              // and so a handoff-owned window in pass 2 (target_pid==0) is found.
              if let Some(needle) = &param.title_needle {
+                 // 제목만 보면 VM 이름이 든 **남의 창**(브라우저 탭, 탐색기 폴더)이 콘솔보다 크면 그걸
+                 // 고른다 — 2차 패스는 PID를 안 보기 때문이다. 핸드오프 대상도 vmconnect.exe이므로
+                 // 프로세스 이름으로 거르면 2차 패스의 존재 이유는 그대로 남는다
+                 // (테스트 `title_needle_never_picks_a_non_vmconnect_window`).
+                 if !is_vmconnect_process(pid) { return BOOL::from(true); }
                  let mut tbuf = [0u16; 512];
                  let tlen = GetWindowTextW(hwnd, &mut tbuf);
                  let title = String::from_utf16_lossy(&tbuf[..tlen as usize]).to_lowercase();
@@ -1006,7 +1037,6 @@ extern "system" fn enum_windows_callback(hwnd: HWND, lparam: LPARAM) -> BOOL {
                 class_str.contains("VMConnect") ||
                 class_str.contains("UIWindow") ||
                 class_str.contains("VMWindow") ||
-                class_str.contains("VMware-view-MainWindow") ||
                 class_str.contains("BlastWindowClass") ||
                 class_str.contains("VMUIFrame") ||
                 class_str.contains("TClient") ||
@@ -1191,7 +1221,7 @@ pub fn swallow(slot_id: &str, target_pid: u32, parent_hwnd: HWND, app_handle: Ap
                                class_str.contains("TClient") ||
                                class_str.contains("TscShellContainerClass");
                 let lower = class_str.to_lowercase();
-                if lower.contains("horizon") || lower.contains("omnissa") || lower.contains("vmware") {
+                if lower.contains("horizon") || lower.contains("omnissa") {
                     if !is_horizon {
                         is_horizon = true;
                         deadline = start + std::time::Duration::from_secs(180);
@@ -1312,6 +1342,12 @@ pub fn swallow(slot_id: &str, target_pid: u32, parent_hwnd: HWND, app_handle: Ap
                 if title_dialog_visible(&needle.to_lowercase()) {
                     deadline = deadline.max(std::time::Instant::now() + std::time::Duration::from_secs(20));
                 }
+            } else if current.is_none() && pid_prompt_visible(target_pid) {
+                // RDP 첫 접속 경고·인증서 경고에 사용자가 답하는 중(pid_prompt_visible).
+                // 상한 1분: mstsc의 "연결할 수 없습니다" 오류창도 같은 #32770이라, 상한이 없으면
+                // 사용자가 그 창을 닫을 때까지 헌트 잠금(Alt+1~4·F11·슬롯 버튼)이 앱 전체에 남는다.
+                let cap = start + std::time::Duration::from_secs(60);
+                deadline = deadline.max((std::time::Instant::now() + std::time::Duration::from_secs(20)).min(cap));
             }
 
             if unlock_at.is_some_and(|t| std::time::Instant::now() >= t) {
@@ -1357,7 +1393,7 @@ fn find_horizon_session_window(exclude: &[isize]) -> Option<HWND> {
             if len <= 0 { return BOOL::from(true); }
             let class = String::from_utf16_lossy(&buf[..len as usize]).to_lowercase();
             if !(class.contains("horizon") || class.contains("omnissa") ||
-                 class.contains("blast") || class.contains("vmui") || class.contains("vmware")) {
+                 class.contains("blast") || class.contains("vmui")) {
                 return BOOL::from(true);
             }
             let mut r = RECT::default();
@@ -1701,7 +1737,7 @@ fn perform_swallow(slot_id: &str, child_h: SendHWND, actual_parent_h: SendHWND, 
     let mut offset_cap = offset; // capture for stabilization loop (re-measured for vmconnect)
     let mut offset_x_cap = offset_x;
     let vmconnect_pid_cap = vmconnect_pid; // re-check the BBar each poll; it can reopen on focus/unmaximize
-    // Horizon 데스크톱 프레임인지 — 클래스에 Horizon/Omnissa/VMware가 들어간다
+    // Horizon 데스크톱 프레임인지 — 클래스에 Horizon/Omnissa가 들어간다
     // (`HwndWrapper[Horizon.Client.UI;;GUID]`). 여기서 한 번만 판정해 루프로 넘긴다.
     let is_horizon_cap = is_horizon_class(&class_str);
     if is_horizon_cap {
@@ -3114,6 +3150,57 @@ mod tests {
             assert!(
                 found.is_none(),
                 "needle 없이 시스템 전체를 훑는 2차 패스가 다시 돌면, 방금 만든 남의                  TscShellContainerClass 창을 우리 세션으로 착각해 슬롯에 빨아들인다 —                  그러면 unswallow가 그 창에 WM_CLOSE를 보내 남의 RDP 세션이 끊긴다."
+            );
+        }
+    }
+
+    /// 제목 needle(VM 이름) 경로의 2차 패스는 PID를 안 본다. 그래서 **vmconnect가 아닌**
+    /// 아무 창이라도 제목에 VM 이름이 들어 있고 콘솔보다 크면 그걸 고른다 — 예: VM이
+    /// "Ubuntu 20.04 LTS"인데 크롬 탭 제목이 "Ubuntu 20.04 LTS 설치 방법 - Chrome".
+    /// vmconnect는 접속 후 첫 창을 띄우기까지 0.5초 넘게 걸리므로 헌트 첫 폴에서 그대로 걸린다.
+    /// RDP 첫 접속 경고(`#32770`)가 떠 있는 동안 헌트 기한을 미는 판정.
+    #[test]
+    fn an_rdp_prompt_dialog_is_detected_only_while_visible() {
+        use windows::core::w;
+        use windows::Win32::Foundation::{HINSTANCE, HWND};
+        use windows::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, HMENU, WINDOW_EX_STYLE, WS_POPUP, WS_VISIBLE,
+        };
+        use super::pid_prompt_visible;
+        let me = std::process::id();
+        unsafe {
+            let hwnd = CreateWindowExW(
+                WINDOW_EX_STYLE(0), w!("#32770"), w!("원격 데스크톱 연결 보안 경고"), WS_POPUP | WS_VISIBLE,
+                -30000, -30000, 400, 300, HWND::default(), HMENU::default(), HINSTANCE::default(), None,
+            ).expect("create dialog-class window");
+            assert!(pid_prompt_visible(me), "보이는 #32770이면 사용자가 답하는 중");
+            let _ = DestroyWindow(hwnd);
+        }
+        assert!(!pid_prompt_visible(me), "닫히면 더 이상 기한을 밀지 않는다");
+        assert!(!pid_prompt_visible(0));
+    }
+
+    #[test]
+    fn title_needle_never_picks_a_non_vmconnect_window() {
+        use windows::core::w;
+        use windows::Win32::Foundation::{HINSTANCE, HWND};
+        use windows::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, HMENU, WINDOW_EX_STYLE, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+        };
+        use super::find_main_window;
+        unsafe {
+            // 화면 밖에 둔다(IsWindowVisible은 그대로 true) — 테스트 중 사용자 화면을 안 가린다.
+            let hwnd = CreateWindowExW(
+                WINDOW_EX_STYLE(0), w!("STATIC"), w!("hdprobe-vm-7f3a 설치 방법 - Chrome"),
+                WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+                -30000, -30000, 1500, 900, HWND::default(), HMENU::default(), HINSTANCE::default(), None,
+            ).expect("create decoy window");
+            let found = find_main_window(0xFFFF_FFFE, Some("hdprobe-vm-7f3a"));
+            let _ = DestroyWindow(hwnd);
+            assert!(
+                found.is_none(),
+                "VM 이름이 제목에 든 남의 창(브라우저·탐색기)을 콘솔로 삼켰다 — 그 창은 슬롯에 갇히고, \
+                 진짜 콘솔이 붙으면 SW_HIDE로 숨겨지며, 연결을 끊으면 WM_CLOSE로 닫힌다."
             );
         }
     }

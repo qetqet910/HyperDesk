@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What This Project Is
 
-HyperDesk is a Windows-only enterprise desktop app that unifies Hyper-V VM management and remote desktop sessions (RDP, VMware Horizon) into one app: four sessions stay alive and one is shown at a time, switched with Alt+1~4 (single view, **not** a split/2×2 grid — switching is the product's pitch; don't describe it as a split screen in README/Store copy). Its core innovation is **SwallowGrid™** — a Win32 technique that embeds external application windows (mstsc.exe, vmconnect.exe, Horizon client) over React grid slots as **owned top-level windows** (`GWLP_HWNDPARENT` + `SetWindowPos` in screen coords; it was `SetParent`/WS_CHILD until 2026-10-12 — see "소유 창 전환").
+HyperDesk is a Windows-only enterprise desktop app that unifies Hyper-V VM management and remote desktop sessions (RDP, Omnissa Horizon) into one app: four sessions stay alive and one is shown at a time, switched with Alt+1~4 (single view, **not** a split/2×2 grid — switching is the product's pitch; don't describe it as a split screen in README/Store copy). Its core innovation is **SwallowGrid™** — a Win32 technique that embeds external application windows (mstsc.exe, vmconnect.exe, Horizon client) over React grid slots as **owned top-level windows** (`GWLP_HWNDPARENT` + `SetWindowPos` in screen coords; it was `SetParent`/WS_CHILD until 2026-10-12 — see "소유 창 전환").
 
 Tech stack: React 19 + TypeScript + Vite (frontend), Tauri v2 + Rust (backend), Win32 API (window swallowing), PowerShell (Hyper-V automation).
 
@@ -71,7 +71,7 @@ The core Win32 engine. Flow:
 
 `get_dashboard()` is the main data-fetching command. It:
 1. Loads manually added hosts from `%APPDATA%/HyperDesk/hosts.json`
-2. Scans Windows registry for RDP history (`HKCU\Software\Microsoft\Terminal Server Client\Servers`) and Horizon servers (`HKCU\Software\[VMware|Omnissa]\...`)
+2. Scans Windows registry for RDP history (`HKCU\Software\Microsoft\Terminal Server Client\Servers`) and Omnissa Horizon servers (`HKCU\Software\Omnissa\...`; VMware-branded Horizon clients are not supported since 2026-11-28)
 3. Merges both sources, deduplicates by hostname
 4. Runs parallel TCP health checks (800ms timeout) to get latency/status
 5. Filters hidden hosts
@@ -342,3 +342,14 @@ The core Win32 engine. Flow:
   7. **앱 데이터 파일(hosts/메모/태그)은 `hosts::read_json_or_quarantine`/`write_atomic`으로만 읽고 쓴다.** 예전 `unwrap_or_default()`는 잘린 파일을 빈 목록으로 읽어 다음 저장이 사용자 자산을 통째로 지웠다. 이제 깨진 파일은 `*.corrupt-<초>.json`으로 옮겨 보존, 쓰기는 tmp+rename. 새 데이터 파일을 추가할 때도 이 둘을 쓸 것(테스트 `a_corrupt_data_file_is_preserved_not_overwritten`).
   8. **실패 이유를 알린다:** vmconnect.exe 없음 → `HD_NO_VMCONNECT`(Windows Home·관리 도구 미설치). 관리자 권한으로 열린 창은 `perform_swallow`의 첫 `SetWindowLongPtrW(GWL_STYLE)`가 `0 + ERROR_ACCESS_DENIED`면 `Err("access-denied")` → `swallow-denied` 이벤트 → 슬롯 안내(예전엔 조용히 빈 슬롯). 예전에 되돌린 GetParent 기반 검증과는 다르다(오류 코드 기반이라 오탐 원인이 없다). 멀티뷰 토스트는 `parseError`로 분류해 번역문을 보인다. ErrorBoundary에 다시 시도/새로 고침/화면 설정 초기화 버튼.
   9. Hyper-V 키보드 설정: Store 설치본이고 `Hyper-V\Client\1.0` 폴더가 없으면 새로 만들지 않고 안내만 띄운다(없는 폴더 생성은 패키지 안으로 가상화될 수 있어서). 패키지 여부는 실행 파일이 `\WindowsApps\` 아래인지로 판단(`is_packaged`).
+- **2026-11-28 "남의 PC 첫 실행" 점검(새 프로필로 dev 실행 + 프로브):**
+  1. **Hyper-V 콘솔 헌트가 VM 이름이 제목에 든 남의 창을 삼켰다.** 2차 패스(PID 무시)가 제목만 봐서, 크롬 탭 "Ubuntu 20.04 LTS 설치 방법"·탐색기 폴더처럼 콘솔보다 큰 창이 있으면 그걸 골랐다 → 슬롯에 갇히고, 콘솔이 붙으면 SW_HIDE, 연결을 끊으면 WM_CLOSE. 제목 경로는 이제 `is_vmconnect_process`인 창만 본다(테스트 `title_needle_never_picks_a_non_vmconnect_window`, 수정 전 실패 확인). **이 프로세스 필터를 빼지 말 것.**
+  2. **Hyper-V cmdlet은 `Hyper-V\` 접두어로 부른다.** VMware PowerCLI가 Get-VM/Start-VM/Stop-VM/Suspend-VM/New-VM/Get-VMHost를 같은 이름으로 내보내고 PSModulePath상 System32보다 앞이라 접두어 없으면 PowerCLI 쪽이 불린다(가짜 모듈로 5.1에서 재현: "not connected to any servers"). Horizon 쓰는 회사 PC에 흔하다.
+  3. **RDP 헌트 기한은 mstsc 대화상자가 떠 있는 동안 민다**(`pid_prompt_visible`). 실측: 첫 접속 "보안 경고" 동안 `TscShellContainerClass`는 **숨겨진 채** 있고 `#32770`+`TSC_POPUP_PARENT_WNDCLASS`만 보인다 — 경고 읽고 암호 치는 시간이 20초를 넘기면 swallow-failure 후 세션이 슬롯 밖에 떴다. 미검증: 자격 증명 입력 창(CredentialUIBroker, 다른 PID) 동안에도 오너가 보이는지.
+  4. **PowerShell 제한 언어 모드(CLM, AppLocker/WDAC 회사 PC)에서도 돈다.** CLM에선 `[PSCustomObject]@{}`, 허용 목록 밖 타입의 정적 메서드(`[Console]`·`[System.IO.Path]`·`[Security.Principal…]`·`[Convert]`), `[scriptblock]::Create`가 실패한다(객체의 `.ToString()`·`[long]` 변환·`New-Object PSObject -Property`·ConvertTo-Json·Hyper-V cmdlet은 됨). 그래서: 객체는 `New-Object PSObject -Property`, 권한 판정·SID·base64는 Rust(`has_hyperv_rights`/`current_user_sid`/`grant_rights_encoded_command`), 출력 인코딩 대입은 try로 감싸고 실패 시 `decode_ps_output`이 OEM(CP949)으로 읽는다, 워커는 CLM이면 첫 요청에서 죽으므로 `PS_WORKER_DISABLED`로 콜드 전용. **스크립트에 위 구문을 다시 쓰지 말 것.** 검증: `HD_TEST_FORCE_CLM=1 cargo test --lib -- --ignored --test-threads=1 bracket_named_vm hyperv_read_queries`(cfg(test) 전용 스위치).
+  5. **VM·체크포인트는 이름으로 cmdlet에 넘기지 않는다(`ps_select_vm`/`ps_select_snapshot` → `-VM $vm`).** `-Name`/`-VMName`은 와일드카드인데 실측(임시 VM "hd-probe [x]")상 cmdlet마다 다르게 동작하고(Get-VM은 0개, Start-VM은 찾음) **백틱 이스케이프는 전부 무시**했다 — `*`·`?`면 여러 VM에 걸린다. 같은 이름 VM/체크포인트가 둘이면 `HD_*_DUPLICATE_NAME`으로 아무것도 안 건드린다. 실기기 프로브 `bracket_named_vm_round_trip`(임시 VM을 만들고 지움).
+  6. **체크포인트 생성/삭제 후 워커 쪽 목록은 ~2.5초 늦게 바뀐다**(쓰기는 콜드, 읽기는 워커) — 화면이 직후 다시 읽어서 지운 항목이 남거나 만든 항목이 안 보였다. `wait_snapshot_gone`/`wait_snapshot_added`가 워커에서도 반영될 때까지(최대 8초) 기다린 뒤 돌아온다.
+  7. 기타: 2세대 VM은 DVD 드라이브 없이 만들어진다(실측 0개) → `create_vm`의 ISO는 없으면 `Add-VMDvdDrive`(예전엔 Set-VMDvdDrive가 실패해 VM만 만들고 오류). 첫 창은 작업 영역에 맞춰 줄이고 가운데에(`decide_window_fit`, 최소 크기도 안 들어가면 최대화). 가동시간은 24시간 넘어도 시간 누적. 디스크 파일이 없으면 "파일 없음" 항목으로 남긴다. 잘못된 포트(`…:4500112`)는 443으로 재지 않고 오프라인. `vmconnect.exe`/`powershell.exe`는 `%SystemRoot%` 기준. Omnissa 클라이언트 경로는 기본 위치 → `HKCR\horizon-client\shell\open\command`.
+  8. **VMware 브랜드 Horizon 클라이언트는 지원하지 않는다**(사용자 결정 — Hyper-V·RDP·Omnissa만). 레지스트리 스캔·실행 파일·클래스 판정에서 vmware를 뺐다(Omnissa 8.16 설치본엔 vmware 이름 바이너리가 없음을 확인).
+  - 반증된 가설: .rdp를 BOM 없는 UTF-8로 써도 mstsc는 한글 사용자 이름을 제대로 읽는다(`mstsc /edit`로 확인).
+  - 관리자 권한: 앱은 `asInvoker`(비승격)로 VM 목록·콘솔 swallow가 된다 — 실측(elevated=False, Hyper-V Administrators 멤버). 필요한 건 그룹 소속뿐이다. 미검증: Store(MSIX) 설치본에서 "권한 받기"의 `Start-Process -Verb RunAs`가 UAC를 띄우는지.
