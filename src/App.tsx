@@ -826,7 +826,7 @@ export default function App() {
                       onHostAdd={() => { setEditingHost(null); setAddProtocol("HORIZON"); setShowAssetModal(true); }}
                     />}
                     {page === "remote" && <RemotePage remoteHosts={mstHostsList} onConnect={(host, protocol, username) => connectHost.mutateAsync({ host, protocol, username })} onEdit={(host) => { setEditingHost(host); setShowAssetModal(true); }} onMemo={setMemoHost} onDelete={setConfirmDelete} onAdd={() => { setEditingHost(null); setAddProtocol("RDP"); setShowAssetModal(true); }} />}
-                    {page === "snapshots" && <SnapshotsPage vms={vms} onSuccess={(msg) => { addToast(msg, "success"); addLog(`[SNAP] ${msg}`, "success"); }} onError={(msg) => { addToast(msg, "error"); addLog(`[SNAP] ${msg}`, "error"); }} />}
+                    {page === "snapshots" && <SnapshotsPage vms={vms} onSuccess={(msg) => { addToast(msg, "success"); addLog(`[SNAP] ${msg}`, "success"); }} onError={(msg) => { const e = parseError(msg); const shown = e.detail ? msg : t(e.bodyKey); addToast(shown, "error"); addLog(`[SNAP] ${shown}`, "error"); }} />}
                     {page === "events"    && <EventsPage logs={logs} onClear={() => setLogs([])} />}
                     {page === "settings"  && <SettingsPage addToast={addToast} />}
                   </div>

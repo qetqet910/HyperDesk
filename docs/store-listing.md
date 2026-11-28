@@ -15,7 +15,7 @@ Partner Center의 "Store 등록 정보" 입력란에 그대로 붙여 넣는 **�
 ```
 원격 세션 4개를 띄워 두고, 키 하나로 오가세요.
 
-HyperDesk는 Hyper-V 가상 머신 콘솔, 원격 데스크톱(RDP), Omnissa/VMware Horizon 데스크톱을 한 앱 안에서 다루는 Windows용 도구입니다.
+HyperDesk는 Hyper-V 가상 머신 콘솔, 원격 데스크톱(RDP), Omnissa Horizon 데스크톱을 한 앱 안에서 다루는 Windows용 도구입니다.
 
 Alt+1, Alt+2, Alt+3, Alt+4를 누르면 해당 세션이 즉시 화면을 채웁니다. 다시 연결하거나 다시 불러오지 않습니다. 떠나온 세션은 뒤에서 계속 돌아갑니다. 네 개를 작게 나눠 보는 대신 한 번에 하나를 큰 화면으로 보고 단축키로 넘깁니다.
 
@@ -80,7 +80,7 @@ VDI
 ### 추가 시스템 요구 사항
 
 ```
-VM을 관리하려면 Windows의 Hyper-V 기능이 켜져 있어야 하고 사용 중인 계정이 로컬 "Hyper-V Administrators" 그룹에 속해 있어야 합니다. Horizon 세션을 쓰려면 Omnissa/VMware Horizon Client가 설치돼 있어야 합니다.
+VM을 관리하려면 Windows의 Hyper-V 기능이 켜져 있어야 하고 사용 중인 계정이 로컬 "Hyper-V Administrators" 그룹에 속해 있어야 합니다. Horizon 세션을 쓰려면 Omnissa Horizon Client가 설치돼 있어야 합니다.
 ```
 
 ---
@@ -92,7 +92,7 @@ VM을 관리하려면 Windows의 Hyper-V 기능이 켜져 있어야 하고 사�
 ```
 Keep four remote sessions open and jump between them with one keystroke.
 
-HyperDesk is a Windows app for Hyper-V virtual machine consoles, Remote Desktop (RDP) sessions and Omnissa/VMware Horizon desktops, all in one place.
+HyperDesk is a Windows app for Hyper-V virtual machine consoles, Remote Desktop (RDP) sessions and Omnissa Horizon desktops, all in one place.
 
 Press Alt+1, Alt+2, Alt+3 or Alt+4 and the matching session fills the view instantly. It doesn't reconnect or reload, and the sessions you leave keep running in the background. You work in one session at full size and switch with a keystroke, instead of squinting at four small ones side by side.
 
@@ -157,5 +157,5 @@ VDI
 ### Additional system requirements
 
 ```
-To manage VMs, the Windows Hyper-V feature must be enabled and your account must be in the local "Hyper-V Administrators" group. Horizon sessions require the Omnissa/VMware Horizon Client.
+To manage VMs, the Windows Hyper-V feature must be enabled and your account must be in the local "Hyper-V Administrators" group. Horizon sessions require the Omnissa Horizon Client.
 ```

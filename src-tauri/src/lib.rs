@@ -34,6 +34,78 @@ use tauri::{
 // HyperDesk나 세션 창이 앞에 있을 때는 LL 훅이 먼저 처리하므로 전역 단축키가 할 일이 없다.
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
+/// 첫 창 배치 결정. 모든 값은 물리 px.
+#[derive(Debug, PartialEq)]
+enum WindowFit {
+    /// 이 클라이언트 크기로 맞추고 이 위치(바깥 rect 좌상단)에 둔다.
+    Place { w: u32, h: u32, x: i32, y: i32 },
+    /// 최소 크기조차 작업 영역에 안 들어간다 — 최대화.
+    Maximize,
+}
+
+/// 기본 창(1200x800 논리)은 150% 배율 1920x1080 노트북(작업 영역 높이 ≈688 논리)에서 아래가
+/// 화면 밖으로 나갔다(2026-11-28 점검). 작업 영역에 맞게 줄이고 가운데에 둔다.
+/// `border`는 바깥-안쪽 크기 차이(decorations:false여도 tao가 남기는 보이지 않는 테두리).
+fn decide_window_fit(work: (i32, i32, u32, u32), inner: (u32, u32), border: (u32, u32), min: (u32, u32), margin: u32) -> WindowFit {
+    let (wx, wy, ww, wh) = work;
+    let max_w = ww.saturating_sub(border.0 + margin);
+    let max_h = wh.saturating_sub(border.1 + margin);
+    if max_w < min.0 || max_h < min.1 { return WindowFit::Maximize; }
+    let (w, h) = (inner.0.min(max_w), inner.1.min(max_h));
+    let x = wx + (ww as i32 - (w + border.0) as i32) / 2;
+    let y = wy + (wh as i32 - (h + border.1) as i32) / 2;
+    WindowFit::Place { w, h, x, y }
+}
+
+fn fit_main_window_to_screen(win: &tauri::WebviewWindow) {
+    let mon = match win.current_monitor() {
+        Ok(Some(m)) => m,
+        _ => match win.primary_monitor() { Ok(Some(m)) => m, _ => return },
+    };
+    let (Ok(outer), Ok(inner)) = (win.outer_size(), win.inner_size()) else { return };
+    let scale = mon.scale_factor();
+    let wa = mon.work_area();
+    let fit = decide_window_fit(
+        (wa.position.x, wa.position.y, wa.size.width, wa.size.height),
+        (inner.width, inner.height),
+        (outer.width.saturating_sub(inner.width), outer.height.saturating_sub(inner.height)),
+        ((900.0 * scale) as u32, (600.0 * scale) as u32), // tauri.conf.json minWidth/minHeight
+        (24.0 * scale) as u32,
+    );
+    match fit {
+        WindowFit::Place { w, h, x, y } => {
+            if (w, h) != (inner.width, inner.height) {
+                let _ = win.set_size(tauri::PhysicalSize::new(w, h));
+            }
+            let _ = win.set_position(tauri::PhysicalPosition::new(x, y));
+        }
+        WindowFit::Maximize => { let _ = win.maximize(); }
+    }
+}
+
+#[cfg(test)]
+mod fit_tests {
+    use super::{decide_window_fit, WindowFit};
+    #[test]
+    fn laptop_at_150_percent_shrinks_to_fit() {
+        // 1920x1080, 작업 영역 높이 1032(작업표시줄 48), 기본 1200x800 논리 = 1800x1200 물리.
+        let fit = decide_window_fit((0, 0, 1920, 1032), (1800, 1200), (16, 9), (1350, 900), 36);
+        let WindowFit::Place { w, h, x, y } = fit else { panic!("{fit:?}") };
+        assert!(h + 9 <= 1032 && w + 16 <= 1920, "fits: {w}x{h}");
+        assert!(y >= 0 && x >= 0);
+        assert_eq!(w, 1800, "폭은 원래 들어가므로 그대로");
+    }
+    #[test]
+    fn a_big_monitor_keeps_the_default_size_and_centers() {
+        let fit = decide_window_fit((1920, 0, 2560, 1392), (1200, 800), (16, 9), (900, 600), 24);
+        assert_eq!(fit, WindowFit::Place { w: 1200, h: 800, x: 1920 + (2560 - 1216) / 2, y: (1392 - 809) / 2 });
+    }
+    #[test]
+    fn a_screen_smaller_than_the_minimum_maximizes() {
+        assert_eq!(decide_window_fit((0, 0, 1366, 728), (1800, 1200), (16, 9), (1350, 900), 36), WindowFit::Maximize);
+    }
+}
+
 pub fn run() {
     tauri::Builder::default()
         // MUST be the first plugin. A second launch would stack another instance
@@ -72,6 +144,10 @@ pub fn run() {
             // ~1.1s) in parallel with WebView2/React boot, so the first dashboard
             // fetch hits a warm worker (~30ms) instead of paying the cold cost.
             commands::prewarm_ps_worker();
+
+            if let Some(win) = app.get_webview_window("main") {
+                fit_main_window_to_screen(&win);
+            }
 
             // System tray setup
             let quit = MenuItem::with_id(app, "quit", "종료", true, None::<&str>)?;

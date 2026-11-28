@@ -98,8 +98,8 @@ function DiskSection({ vm, isRunning, onLog }: { vm: VmInfo; isRunning: boolean;
                 <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: 'var(--text-secondary)' }} title={d.path}>
                   {fname}
                 </span>
-                <span style={{ fontSize: "var(--fs-2xs)", fontWeight: 800, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.4px', flexShrink: 0 }}>
-                  {d.is_checkpoint ? t("vmset.checkpoint") : d.disk_type}
+                <span style={{ fontSize: "var(--fs-2xs)", fontWeight: 800, color: d.disk_type === "Missing" ? 'var(--accent-orange)' : 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.4px', flexShrink: 0 }}>
+                  {d.is_checkpoint ? t("vmset.checkpoint") : d.disk_type === "Missing" ? t("vmset.diskMissing") : d.disk_type}
                 </span>
                 <span style={{ fontFamily: 'var(--font-num)', fontWeight: 800, flexShrink: 0, minWidth: '54px', textAlign: 'right' }}>{fmtGB(d.file_size)} GB</span>
               </div>
