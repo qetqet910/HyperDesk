@@ -2,10 +2,8 @@
   command = "npm run build"
   publish = "dist"
 
-# App.tsx routes "/docs" via window.history.pushState (no react-router), so there is
-# no physical /docs/index.html — a direct visit or refresh on that path needs to fall
-# back to index.html and let the client-side router take over, or Netlify 404s it.
+# The old site had a /docs page; its content now lives in the page's Questions section.
 [[redirects]]
-  from = "/*"
-  to = "/index.html"
-  status = 200
+  from = "/docs"
+  to = "/#faq"
+  status = 301
