@@ -390,7 +390,15 @@ fn apply_chrome_region(
     height: i32,
     pill: Option<CutoutRect>,
 ) {
-    apply_region_inner(hwnd, offset_x, offset, width, height, pill, !is_rdp_window(hwnd));
+    let trim = !is_rdp_window(hwnd) && !content_covers_bottom(hwnd, offset + height + BOTTOM_BIAS);
+    apply_region_inner(hwnd, offset_x, offset, width, height, pill, trim);
+}
+
+/// vmconnect 고급 세션 화면(UIMainClass)이 region 아래 끝(창 좌표)까지 덮는가. 덮으면 아래
+/// 테두리가 안 보이므로 1px trim이 필요 없다(전체화면 맞춤 상태 — 자르면 검은 줄 1px).
+fn content_covers_bottom(hwnd: HWND, region_bottom: i32) -> bool {
+    let Some(vr) = find_child_rect_by_class(hwnd, "uimainclass") else { return false };
+    vr.bottom + frame_nc_border(hwnd).1 >= region_bottom
 }
 
 fn apply_region_inner(
@@ -861,6 +869,16 @@ fn frame_nc_border(hwnd: HWND) -> (i32, i32) {
         } else {
             (0, 0)
         }
+    }
+}
+
+/// 이 창이 있는 모니터의 크기(물리 px).
+fn monitor_size(hwnd: HWND) -> Option<(i32, i32)> {
+    use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
+    unsafe {
+        let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut mi).as_bool()
+            .then(|| (mi.rcMonitor.right - mi.rcMonitor.left, mi.rcMonitor.bottom - mi.rcMonitor.top))
     }
 }
 
@@ -1896,15 +1914,33 @@ fn perform_swallow(slot_id: &str, child_h: SendHWND, actual_parent_h: SendHWND, 
                     // helper reports the ribbon in CLIENT coords, so adding the border
                     // converts to the window-relative offset the region/reposition use.
                     let (nc_x, nc_y) = frame_nc_border(h_child);
-                    let (in_x, in_y) = match find_vmconnect_video_rect(h_child) {
+                    // Enhanced: 콘텐츠가 클라이언트를 꽉 채운다고 봤는데 실측(2026-12-07,
+                    // Store 1.5.0 라이브 프로브)상 WinForms 패널이 클라이언트 (2,2)에 앉아
+                    // 있었다 → 왼쪽 2px 프레임 배경이 흰 줄로 보였다. nc 테두리에 **더해서**
+                    // 매 폴 RDP 표면(UIMainClass) 위치를 잰다 — nc 측정을 이걸로 대체하지 말 것
+                    // (자식 위치만 보던 옛 측정은 전환 순간 (0,0)에 갇혔다).
+                    let basic = find_vmconnect_video_rect(h_child);
+                    let enhanced = if basic.is_none() { find_child_rect_by_class(h_child, "uimainclass") } else { None };
+                    let (in_x, in_y) = match basic.or(enhanced) {
                         Some(vr) => (
                             vr.left.clamp(0, 20),
                             if vr.top > 0 && vr.top < 200 { vr.top } else { 0 },
                         ),
-                        None => (0, 0), // Enhanced: content fills the client, no ribbon
+                        None => (0, 0),
                     };
-                    let mx = nc_x + in_x;
-                    let my = nc_y + in_y;
+                    // 고급 세션은 원격 해상도 고정(실측 1920x1080)인데 전체화면 슬롯은 1918x1078이라
+                    // 원격 아래 2~3px(작업표시줄)이 잘렸다. RDP와 같은 맞춤으로 화면을 배율 1 그대로
+                    // 모니터에 붙인다 — 슬롯과 차이가 크면(창 모드) (0,0)이라 기존 동작.
+                    // 원격 화면이 **모니터 크기 그대로**일 때만 맞춘다. 고급 세션은 게스트가 지원하면
+                    // 창 크기를 따라 해상도를 바꾸는데(동적 크기), 그 경우 맞춤이 창을 키우면 해상도도
+                    // 따라 커져 맞춤 조건이 풀리고 다시 줄어드는 진동이 난다.
+                    let (sx, sy) = match enhanced {
+                        Some(vr) if monitor_size(h_child) == Some((vr.right - vr.left, vr.bottom - vr.top)) =>
+                            rdp_snap_offsets(Some((vr.right - vr.left, vr.bottom - vr.top)), target_rect.2, target_rect.3),
+                        _ => (0, 0),
+                    };
+                    let mx = nc_x + in_x + sx;
+                    let my = nc_y + in_y + sy;
                     if mx != offset_x_cap || my != offset_cap {
                         #[cfg(debug_assertions)]
                         dlog!("[swallow] vmconnect chrome ({},{})px -> ({},{})px [nc=({},{}) ribbon=({},{})]",
@@ -2827,11 +2863,33 @@ unsafe extern "system" fn ll_keyboard_proc(code: i32, wparam: windows::Win32::Fo
 
     if code == HC_ACTION as i32 {
         let kb = &*(lparam.0 as *const KBDLLHOOKSTRUCT);
+        // 자동 반복은 **마지막으로 누른 키**만 한다 — 다른 키(Alt 포함) 누름이 오면 어떤 숫자도 더는
+        // 반복 중이 아니다. 숫자 뗌을 놓치면(Omnissa에서 전환하는 순간 Horizon 훅이 가져간다 — 실측
+        // 2026-12-07 [keytrace]: Horizon이 앞일 때 누른 숫자의 뗌이 10회 전부 안 옴) DOWN 비트가 남아
+        // 다음 Alt+같은 숫자가 "반복"으로 먹히기만 하고 전환이 안 됐다(두 번 눌러야 먹음).
+        if kb.flags.0 & LLKHF_UP.0 == 0 && !(0x31..=0x34).contains(&kb.vkCode) {
+            DOWN_DIGITS.store(0, Relaxed);
+        }
+        // 물리 Alt를 직접 추적한다(VK_MENU/LMENU/RMENU). Omnissa로 전환되는 순간 Alt를 누른 채인데도
+        // 이후 숫자가 Alt 플래그 없이 왔다(실측 2026-12-07: Omnissa에서 Alt+숫자 8회 전부 alt=false, Alt를
+        // 떼었다 다시 누르면 정상). Horizon이 **주입한 Alt 뗌**(flags=0x90) 때문이다 — 실측 확정 2026-12-07
+        // (`[keytrace] alt up=true injected=true`, 사용자는 그동안 Alt를 계속 누르고 있었음). 주입 이벤트는
+        // 무시하고 진짜 누름/뗌만 본다.
+        // 시간 제한을 두지 말 것: Alt+숫자를 누르면 Alt 자동 반복이 멈춰 누름 시각이 갱신되지 않는다
+        // (3초 제한을 넣었다가 4.6초 누른 사용자 입력을 놓쳤다). 뗌을 놓친 경우는 아래에서 푼다.
+        let injected = kb.flags.0 & 0x10 != 0;
+        if matches!(kb.vkCode, 0x12 | 0xA4 | 0xA5) {
+            if !injected { ALT_PHYS.store(kb.flags.0 & LLKHF_UP.0 == 0, Relaxed); }
+        } else if !injected && kb.flags.0 & (LLKHF_UP.0 | LLKHF_ALTDOWN.0) == 0 && !(0x31..=0x34).contains(&kb.vkCode) {
+            // 숫자 아닌 진짜 키 누름이 Alt 없이 왔다 = Alt 뗌을 놓쳤을 수 있다 → 푼다. 버그 시나리오(Alt를
+            // 누른 채 숫자만 누름)는 이 경로를 안 탄다. 놓친 대가는 다음 일반 키까지 숫자가 슬롯 키로 보이는 것.
+            ALT_PHYS.store(false, Relaxed);
+        }
         // 숫자 1~4만 본다. 주입(SendInput) 입력도 받는다 — 매크로 패드·화상 키보드의 Alt+1~4는
         // 예전엔 전역 단축키가 받았다. 우리 자신은 키보드 입력을 주입하지 않는다.
         if (0x31..=0x34).contains(&kb.vkCode) {
             let up = kb.flags.0 & LLKHF_UP.0 != 0;
-            let alt = kb.flags.0 & LLKHF_ALTDOWN.0 != 0;
+            let alt = kb.flags.0 & LLKHF_ALTDOWN.0 != 0 || ALT_PHYS.load(Relaxed);
             // **Alt 하나만** 눌린 Alt+1~4만 슬롯 키다. Win이나 Ctrl이 같이 눌려 있으면 다른
             // 단축키다(Win+숫자 = 작업표시줄 앱 전환, Ctrl+Alt = AltGr 문자 입력). 사용자 보고
             // (2026-10-20): "Win+숫자로 크롬을 전환하면 슬롯도 같이 바뀐다". 수정자는 Alt 플래그가
@@ -2868,7 +2926,11 @@ unsafe extern "system" fn ll_keyboard_proc(code: i32, wparam: windows::Win32::Fo
                 // callback must return fast (system LL-hook timeout).
                 std::thread::spawn(move || {
                     // 연결 중에는 전환하지 않는다 — 스왈로우 도중 슬롯을 바꾸면 임베드가 깨진다.
-                    if is_connect_locked() || any_hunt_locked() { return; }
+                    if is_connect_locked() || any_hunt_locked() {
+                        dlog!("[keyhook] slot key {} DROPPED connect_lock={} hunt_locks={:?}", idx + 1,
+                            is_connect_locked(), hunt_locks().lock().unwrap_or_else(|e| e.into_inner()).keys().collect::<Vec<_>>());
+                        return;
+                    }
                     // 화면은 지금 바꾸고 **키보드 포커스는 숫자를 뗄 때** 옮긴다. 누른 채로 포커스를
                     // 새 세션에 주면 그 클라이언트가 활성화되며 자기 훅을 우리 앞에 걸고, 이어지는
                     // 자동 반복 누름을 가져가 원격에 "1"이 입력됐다(실기기 2026-10-21, Alt+1 꾹).
@@ -2880,7 +2942,15 @@ unsafe extern "system" fn ll_keyboard_proc(code: i32, wparam: windows::Win32::Fo
                     if let Some(app) = APP_HANDLE.get() {
                         let _ = app.emit("hotkey-focus", format!("slot-{}", idx));
                     }
-                    std::thread::sleep(std::time::Duration::from_millis(1500));
+                    // Horizon이 앞일 때 누른 숫자는 뗌이 우리 훅에 안 온다(실측 2026-12-07, 10/10) —
+                    // 1.5초를 다 기다리면 Omnissa에서 나가는 전환만 포커스가 늦게 넘어갔다.
+                    // 300ms = 자동 반복 지연 최소값(250ms)보다 약간 길게.
+                    let fg_is_horizon = {
+                        let mut buf = [0u16; 128];
+                        let n = GetClassNameW(windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow(), &mut buf);
+                        is_horizon_class(&String::from_utf16_lossy(&buf[..n.max(0) as usize]))
+                    };
+                    std::thread::sleep(std::time::Duration::from_millis(if fg_is_horizon { 300 } else { 1500 }));
                     if PENDING_SEQ.load(Relaxed) == seq
                         && PENDING_FOCUS.compare_exchange(idx as u8 + 1, 0, Relaxed, Relaxed).is_ok() {
                         focus_window(&format!("slot-{}", idx));
@@ -2932,6 +3002,8 @@ static PENDING_FOCUS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8:
 static PENDING_SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 /// 숫자 1~4별 "누름을 봤고 아직 뗌을 못 봤다" 비트. `slot_key_step`의 `was_down`.
 static DOWN_DIGITS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+/// **진짜**(주입 아님) Alt가 눌려 있는가. `ll_keyboard_proc` 주석.
+static ALT_PHYS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// `[keyhook] alt flag + win held` 진단 줄 수(실행당 20줄 상한).
 static ODD_CHORD_LOGS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
@@ -3750,6 +3822,15 @@ mod rdp_snap_tests {
         assert_eq!(rdp_snap_offsets(s, 1922, 1078), (0, 0));
         // RDP가 아니면(접속 해상도 모름) 아무것도 안 한다.
         assert_eq!(rdp_snap_offsets(None, 1918, 1078), (0, 0));
+    }
+
+    /// vmconnect 고급 세션(실측 2026-12-07): 화면이 창 안 (4,4)(nc 2 + 패널 2)에 있다.
+    /// 크롬 + 맞춤을 더하면 화면이 모니터 원점(슬롯 (1921,1)의 1px 바깥)에 배율 1로 붙어야 한다.
+    #[test]
+    fn vmconnect_enhanced_snaps_with_its_chrome() {
+        let (ox, oy) = rdp_snap_offsets(Some((1920, 1080)), 1918, 1078);
+        let (x, y, _, _) = framed_rect(1921, 1, 1918, 1078, 4 + ox, 4 + oy);
+        assert_eq!((x + 4, y + 4), (1920, 0));
     }
 
     /// 실제 창에 region을 걸어 본다: 세션 크기(1920x1080) 창에서
