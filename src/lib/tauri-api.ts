@@ -196,5 +196,6 @@ export const api = {
   getDataDirPath: () => invoke<string>("get_data_dir_path"),
   resetHiddenHosts: () => invoke<void>("reset_hidden_hosts"),
   clearAppData: () => invoke<void>("clear_app_data"),
-  grantHypervRights: () => invoke<void>("grant_hyperv_rights"),
+  relaunchAsAdmin: () => invoke<void>("relaunch_as_admin"),
+  canRelaunchAsAdmin: () => invoke<boolean>("can_relaunch_as_admin"),
 };

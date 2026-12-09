@@ -127,7 +127,11 @@ export default function App() {
   const [memoHost, setMemoHost] = useState<RemoteHost | null>(null);
   // `rdp:` 링크가 왔는데 빈 슬롯이 없을 때 "지금 슬롯을 비울까?"를 묻는 대상.
   const [replaceAsk, setReplaceAsk] = useState<RemoteHost | null>(null);
-  const isOverlayActive = !!(showAssetModal || confirmDelete || showVmSettings || errorModal || showSearch || memoHost || replaceAsk);
+  const [askElevate, setAskElevate] = useState(false);
+  // 표준 사용자면 관리자 재실행이 다른 계정으로 뜬다(commands.rs can_relaunch_as_admin) — 그땐 안내만.
+  const [canElevate, setCanElevate] = useState(false);
+  useEffect(() => { api.canRelaunchAsAdmin().then(setCanElevate).catch(() => {}); }, []);
+  const isOverlayActive = !!(showAssetModal || confirmDelete || showVmSettings || errorModal || showSearch || memoHost || replaceAsk || askElevate);
 
   // ── Data ──
   const [logs, setLogs] = useState<{ id: string; msg: string; type: string; time: string }[]>([]);
@@ -604,15 +608,13 @@ export default function App() {
                 <AlertTriangle size={16} color="var(--accent-red)" style={{ flexShrink: 0, marginTop: "1px" }} />
                 <div>
                   <div style={{ fontSize: "12px", fontWeight: 700, color: "var(--accent-red)" }}>{err.title}</div>
-                  <div style={{ fontSize: "11px", color: "var(--text-muted)", marginTop: "2px" }}>{err.body}</div>
-                  {/* 앱을 관리자로 띄우지 않는다(MSIX 제약) — 대신 그룹에 한 번 넣는다(commands.rs grant_hyperv_rights). */}
-                  {parsed.titleKey === "error.denied.title" && (
+                  <div style={{ fontSize: "11px", color: "var(--text-muted)", marginTop: "2px" }}>{parsed.titleKey === "error.denied.title" && !canElevate && !parsed.detail ? t("error.denied.bodyStd") : err.body}</div>
+                  {/* 매니페스트는 asInvoker 그대로 — 필요한 사람만 관리자로 다시 연다(commands.rs relaunch_as_admin). */}
+                  {parsed.titleKey === "error.denied.title" && canElevate && (
                     <button
                       className="hd-btn hd-btn--small"
                       style={{ marginTop: "8px" }}
-                      onClick={() => api.grantHypervRights()
-                        .then(() => addToast(t("error.denied.granted"), "success"))
-                        .catch((e) => { if (!String(e).includes("HD_GRANT_CANCELLED")) setErrorModal({ title: t("error.denied.title"), body: t("error.denied.grantFailed") }); })}
+                      onClick={() => setAskElevate(true)}
                     >
                       {t("error.denied.grant")}
                     </button>
@@ -881,6 +883,9 @@ export default function App() {
             ? <ConfirmModal title={t("modal.hideAsset.title")} message={t("modal.hideAsset.body")} confirmText={t("modal.hideAsset.confirm")} type="warning" onConfirm={handleDeleteHost} onClose={() => setConfirmDelete(null)} />
             : <ConfirmModal title={t("modal.deleteAsset.title")} message={t("modal.deleteAsset.body")} confirmText={t("modal.deleteAsset.confirm")} type="danger" onConfirm={handleDeleteHost} onClose={() => setConfirmDelete(null)} />)}
           {replaceAsk && <ConfirmModal title={t("modal.slotFull.title")} message={t("modal.slotFull.body", { name: replaceAsk.name })} confirmText={t("modal.slotFull.confirm")} cancelText={t("modal.slotFull.no")} type="warning" onConfirm={() => connectToSlot("current", replaceAsk)} onClose={() => setReplaceAsk(null)} />}
+          {askElevate && <ConfirmModal title={t("error.denied.grant")} message={t("error.denied.confirm")} confirmText={t("error.denied.grant")} type="warning"
+            onConfirm={() => { setAskElevate(false); api.relaunchAsAdmin().catch((e) => { if (!String(e).includes("HD_ELEVATE_CANCELLED")) setErrorModal({ title: t("error.denied.title"), body: t("error.denied.elevateFailed") }); }); }}
+            onClose={() => setAskElevate(false)} />}
           {errorModal      && <ConfirmModal title={errorModal.title} message={errorModal.body} confirmText={t("modal.ok")} onConfirm={() => setErrorModal(null)} onClose={() => setErrorModal(null)} />}
           {memoHost        && <MemoModal host={memoHost} onClose={() => setMemoHost(null)} onSaved={() => { refetch(); addToast(t("toast.memoSaved"), "success"); }} />}
         </motion.div>

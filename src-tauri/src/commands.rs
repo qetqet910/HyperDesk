@@ -817,63 +817,50 @@ fn has_hyperv_rights() -> bool {
     token_in_group("S-1-5-32-544") || token_in_group("S-1-5-32-578")
 }
 
-/// 현재 사용자 SID 문자열(`S-1-5-21-…`).
-fn current_user_sid() -> Option<String> {
-    use windows::Win32::Foundation::{CloseHandle, HANDLE, HLOCAL, LocalFree};
-    use windows::Win32::Security::{GetTokenInformation, TokenUser, TOKEN_QUERY, TOKEN_USER};
-    use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
+/// 관리자 권한으로 다시 열어도 **같은 계정**인가 — 관리자 그룹 계정의 제한 토큰(UAC 분할)일 때만 참.
+/// 표준 사용자는 UAC 창에 다른 관리자 계정을 넣게 되고, 그러면 앱이 그 계정으로 떠서 원격 자산·메모·
+/// RDP 기록(전부 사용자별)이 안 보인다. 그 경우엔 버튼 대신 그룹 추가 안내를 보인다.
+#[tauri::command]
+pub fn can_relaunch_as_admin() -> bool {
+    use windows::Win32::Security::{GetTokenInformation, TokenElevationType, TokenElevationTypeLimited, TOKEN_ELEVATION_TYPE, TOKEN_QUERY};
     use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
-    use windows::core::PWSTR;
     unsafe {
-        let mut token = HANDLE::default();
-        OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).ok()?;
+        let mut token = windows::Win32::Foundation::HANDLE::default();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).is_err() { return false; }
+        let mut kind = TOKEN_ELEVATION_TYPE::default();
         let mut len = 0u32;
-        let _ = GetTokenInformation(token, TokenUser, None, 0, &mut len);
-        let mut buf = vec![0u8; len as usize];
-        let got = GetTokenInformation(token, TokenUser, Some(buf.as_mut_ptr() as *mut _), len, &mut len);
-        let _ = CloseHandle(token);
-        got.ok()?;
-        let user = &*(buf.as_ptr() as *const TOKEN_USER);
-        let mut s = PWSTR::null();
-        ConvertSidToStringSidW(user.User.Sid, &mut s).ok()?;
-        let out = s.to_string().ok();
-        let _ = LocalFree(HLOCAL(s.0 as *mut _));
-        out
+        let ok = GetTokenInformation(token, TokenElevationType, Some(&mut kind as *mut _ as *mut _),
+            std::mem::size_of::<TOKEN_ELEVATION_TYPE>() as u32, &mut len).is_ok();
+        let _ = windows::Win32::Foundation::CloseHandle(token);
+        ok && kind == TokenElevationTypeLimited
     }
 }
 
-/// 승격된 PowerShell에 넘길 명령 — `-EncodedCommand`는 UTF-16LE의 base64다.
-/// SID는 `S-1-…`(숫자·하이픈)만 받아 문자열 주입 여지가 없다.
-fn grant_rights_encoded_command(sid: &str) -> Option<String> {
-    if !sid.starts_with("S-1-") || !sid.chars().all(|c| c.is_ascii_digit() || c == '-' || c == 'S') { return None; }
+/// 관리자 권한으로 앱을 다시 연다(UAC 승인 1회) — Hyper-V 권한이 없는 계정용. 매니페스트는
+/// asInvoker 그대로다(MSIX는 `requireAdministrator`면 실행이 안 된다, CLAUDE.md).
+/// 바로 새로 띄우면 single-instance가 새 프로세스를 거절하므로, 승격된 숨은 헬퍼가 **이
+/// 프로세스가 끝난 뒤** 실행한다. UAC를 취소하면 아무것도 닫지 않는다.
+#[tauri::command]
+pub async fn relaunch_as_admin(app: AppHandle) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    // 승격된 헬퍼에 넘길 명령은 Rust에서 인코딩한다 — PowerShell의 [Convert]/[Text.Encoding]은 CLM에서 막힌다(ps_preamble 위 주석).
     let cmd = format!(
-        "try {{ Add-LocalGroupMember -SID S-1-5-32-578 -Member '{sid}' -ErrorAction Stop }} catch {{ if ($_.FullyQualifiedErrorId -notlike 'MemberExists*') {{ exit 1 }} }}"
+        "Wait-Process -Id {} -ErrorAction SilentlyContinue; Start-Process -FilePath '{}'",
+        std::process::id(),
+        ps_escape(&exe.to_string_lossy()),
     );
     let utf16: Vec<u8> = cmd.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
-    Some(b64(&utf16))
-}
-
-/// 지금 사용자를 로컬 Hyper-V Administrators(S-1-5-32-578)에 넣는다 — UAC 승인 1회.
-/// 앱 자체를 관리자로 띄우는 대신 이걸 쓰는 이유: MSIX는 `requireAdministrator`면 실행이 안
-/// 되고(CLAUDE.md), 그룹은 한 번 넣으면 영구라 매 실행 UAC가 없다. 새 그룹은 **다시 로그인해야**
-/// 토큰에 반영된다. SID는 승격 전 프로세스에서 읽는다 — 표준 사용자가 UAC 창에 다른 관리자
-/// 계정을 넣으면 승격된 쪽의 `$env:USERNAME`은 그 관리자라서다. 그룹도 SID로 지정한다(이름은 OS 언어별).
-#[tauri::command]
-pub async fn grant_hyperv_rights() -> Result<(), String> {
-    // SID·인코딩은 Rust에서 만든다 — PowerShell로 하면 CLM에서 막힌다(ps_preamble 위 주석).
-    let enc = current_user_sid()
-        .and_then(|sid| grant_rights_encoded_command(&sid))
-        .ok_or_else(|| "HD_GRANT_FAILED".to_string())?;
+    let enc = b64(&utf16);
     let script = format!(r#"
         try {{
-            $p = Start-Process powershell.exe -Verb RunAs -WindowStyle Hidden -Wait -PassThru -ArgumentList "-NoProfile -NonInteractive -EncodedCommand {enc}"
-        }} catch {{ Write-Error "HD_GRANT_CANCELLED"; exit 1 }}
-        if ($p.ExitCode -ne 0) {{ Write-Error "HD_GRANT_FAILED"; exit 1 }}
+            Start-Process powershell.exe -Verb RunAs -WindowStyle Hidden -ErrorAction Stop -ArgumentList "-NoProfile -NonInteractive -EncodedCommand {enc}"
+        }} catch {{ Write-Error "HD_ELEVATE_CANCELLED"; exit 1 }}
     "#);
     tokio::task::spawn_blocking(move || run_powershell(&script))
         .await
-        .map_err(|e| e.to_string())?
-        .map(|_| ())
+        .map_err(|e| e.to_string())??;
+    quit_app(app).await;
+    Ok(())
 }
 
 #[tauri::command]
@@ -2505,13 +2492,6 @@ pub async fn get_vm_network_adapters() -> Result<Vec<crate::models::VmNetworkAda
 #[cfg(test)]
 mod tests {
     #[test]
-    fn grant_command_only_takes_a_real_sid() {
-        assert!(super::grant_rights_encoded_command("S-1-5-21-1-2-3-1001").is_some());
-        assert!(super::grant_rights_encoded_command("S-1-5-21'; Remove-Item C:\\ -Recurse; '").is_none());
-        assert!(super::grant_rights_encoded_command("").is_none());
-    }
-
-    #[test]
     fn protocol_command_yields_the_exe() {
         assert_eq!(super::exe_from_command(r#""C:\Program Files\X\horizon-client.exe" "%1""#).as_deref(),
                    Some(r"C:\Program Files\X\horizon-client.exe"));
@@ -2538,9 +2518,6 @@ mod tests {
              $p.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) -or $p.IsInRole([Security.Principal.SecurityIdentifier]'S-1-5-32-578')",
         ).unwrap();
         assert_eq!(super::has_hyperv_rights(), ps.trim().eq_ignore_ascii_case("true"));
-        let sid = super::current_user_sid().expect("sid");
-        let ps_sid = super::run_powershell("[Security.Principal.WindowsIdentity]::GetCurrent().User.Value").unwrap();
-        assert_eq!(sid, ps_sid.trim());
     }
 
     /// 실기기 프로브(수동, Hyper-V 권한 필요 — 임시 VM을 만들고 지운다):
