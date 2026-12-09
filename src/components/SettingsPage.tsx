@@ -17,10 +17,11 @@ const HOTKEYS: { keys: string; descKey: Key }[] = [
 ];
 
 interface SettingsPageProps {
+  onReplayTour: () => void;
   addToast: (message: string, type?: ToastType) => void;
 }
 
-export function SettingsPage({ addToast }: SettingsPageProps) {
+export function SettingsPage({ addToast, onReplayTour }: SettingsPageProps) {
   const { settings, updateSettings } = useSettings();
   const t = useT();
   const [confirmAction, setConfirmAction] = useState<"resetHidden" | "clearData" | null>(null);
@@ -320,6 +321,9 @@ export function SettingsPage({ addToast }: SettingsPageProps) {
               <span className="hd-sidebar__version" style={{ fontSize: "11px", alignSelf: "flex-start" }}>
                 {appVersion ? `v${appVersion}` : "—"}
               </span>
+              <button className="hd-segment-btn" style={{ alignSelf: "flex-start" }} onClick={onReplayTour}>
+                {t("tour.replay")}
+              </button>
             </div>
             <div className="settings-row col">
               <div className="settings-row-label">{t("set.licenses")}</div>

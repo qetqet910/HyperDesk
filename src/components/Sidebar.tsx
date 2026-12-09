@@ -112,6 +112,7 @@ export function Sidebar({ current, onNav, vmCount = 0, remoteCount = 0, runningC
         {workspaceItems.map((item) => (
           <button
             key={item.id}
+            data-tour={`nav-${item.id}`}
             className={`hd-nav-item ${current === item.id ? "hd-nav-item--active" : ""} ${collapsed ? "hd-nav-item--icon-only" : ""}`}
             title={collapsed ? t(item.label) : undefined}
             /* 활성 항목은 색/보더로만 구분돼 있어 스크린 리더엔 안 보인다. */

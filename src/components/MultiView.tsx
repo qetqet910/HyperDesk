@@ -343,6 +343,7 @@ export function MultiView({ data, isOverlayActive, onError, connectRequest, onCo
       <div className="control-group">
         <button
           className={isImmersive ? "active" : ""}
+          data-tour="slot-immersive"
           disabled={anyConnecting}
           onClick={handleToggleImmersive}
           title={anyConnecting ? t("mv.lockedToggle") : isImmersive ? t("mv.immersiveOff") : t("mv.immersiveOn")}
@@ -352,7 +353,7 @@ export function MultiView({ data, isOverlayActive, onError, connectRequest, onCo
         {/* OS-fullscreen toggle is hidden while immersive — immersive already IS
             fullscreen, and a second toggle desyncs the two (Shrink exits). */}
         {!isImmersive && (
-          <button onClick={handleToggleOSFullscreen} title={t("mv.osFullscreen")}>
+          <button data-tour="slot-fullscreen" onClick={handleToggleOSFullscreen} title={t("mv.osFullscreen")}>
             <Maximize size={14} />
           </button>
         )}
@@ -396,7 +397,7 @@ export function MultiView({ data, isOverlayActive, onError, connectRequest, onCo
         </div>
 
         {!isImmersive && (
-          <aside className="multiview-rail">
+          <aside className="multiview-rail" data-tour="rail">
             <div className="multiview-rail__title">
               <span>{t("rail.title")}</span>
               {/* Live count, not assigned count — the sidebar's N/4 pill already

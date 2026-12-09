@@ -68,7 +68,7 @@ export function Topbar({ title, subtitle, isRefreshing, onRefresh, actions, onSe
       <div className="hd-topbar__right">
         <div className="hd-topbar__actions" data-tauri-drag-region="false">
           {onSearch && (
-            <button className="tool-btn" onClick={(e) => { e.stopPropagation(); onSearch(); }} title={t("topbar.search")} aria-label={t("topbar.search")}>
+            <button className="tool-btn" data-tour="search" onClick={(e) => { e.stopPropagation(); onSearch(); }} title={t("topbar.search")} aria-label={t("topbar.search")}>
               <Search size={14} />
             </button>
           )}

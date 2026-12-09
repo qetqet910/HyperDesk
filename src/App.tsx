@@ -27,6 +27,7 @@ const SettingsPage = lazy(() => import("@/components/SettingsPage").then(m => ({
 const MultiView = lazy(() => import("@/components/MultiView").then(m => ({ default: m.MultiView })));
 const SnapshotsPage = lazy(() => import("@/components/SnapshotsPage").then(m => ({ default: m.SnapshotsPage })));import { AssetModal } from "@/components/AssetModal";
 import { ConfirmModal } from "@/components/ConfirmModal";
+import { ProductTour, TOURED_KEY, TOURED_MV_KEY, APP_STEPS, MULTIVIEW_STEPS } from "@/components/ProductTour";
 import { MemoModal } from "@/components/MemoModal";
 import { ColumnToggle } from "@/components/ColumnToggle";
 import { Sidebar, type Page } from "@/components/Sidebar";
@@ -127,11 +128,22 @@ export default function App() {
   const [memoHost, setMemoHost] = useState<RemoteHost | null>(null);
   // `rdp:` 링크가 왔는데 빈 슬롯이 없을 때 "지금 슬롯을 비울까?"를 묻는 대상.
   const [replaceAsk, setReplaceAsk] = useState<RemoteHost | null>(null);
+  // 투어 두 개: 앱 전체("app", 첫 실행 1초 뒤 — Notia DashboardTour와 같은 지연)와 멀티뷰 헤더바("mv", 첫 방문).
+  // 앱 투어를 끝까지 보면 멀티뷰로 넘어가 멀티뷰 투어가 이어진다. 다시 보기(설정)도 같은 흐름.
+  const [tour, setTour] = useState<false | "app" | "mv">(false);
+  const closeTour = useCallback(() => {
+    setTour(cur => { if (cur) localStorage.setItem(cur === "app" ? TOURED_KEY : TOURED_MV_KEY, "1"); return false; });
+  }, []);
+  const startTour = useCallback(() => { setPage("dashboard"); setTour("app"); }, []);
+  const finishAppTour = useCallback(() => {
+    setPage("multiview");
+    setTimeout(() => setTour("mv"), 300); // closeTour가 먼저 돈 뒤에
+  }, []);
   const [askElevate, setAskElevate] = useState(false);
   // 표준 사용자면 관리자 재실행이 다른 계정으로 뜬다(commands.rs can_relaunch_as_admin) — 그땐 안내만.
   const [canElevate, setCanElevate] = useState(false);
   useEffect(() => { api.canRelaunchAsAdmin().then(setCanElevate).catch(() => {}); }, []);
-  const isOverlayActive = !!(showAssetModal || confirmDelete || showVmSettings || errorModal || showSearch || memoHost || replaceAsk || askElevate);
+  const isOverlayActive = !!(showAssetModal || confirmDelete || showVmSettings || errorModal || showSearch || memoHost || replaceAsk || !!tour || askElevate);
 
   // ── Data ──
   const [logs, setLogs] = useState<{ id: string; msg: string; type: string; time: string }[]>([]);
@@ -139,6 +151,17 @@ export default function App() {
   const [memHistory, setMemHistory] = useState<number[]>([]);
 
   const vms = data?.vms ?? [];
+  useEffect(() => {
+    if (!splashDone || localStorage.getItem(TOURED_KEY)) return;
+    const id = setTimeout(startTour, 1000);
+    return () => clearTimeout(id);
+  }, [splashDone, startTour]);
+  // 앱 투어를 건너뛰고 나중에 멀티뷰에 처음 들어온 경우.
+  useEffect(() => {
+    if (page !== "multiview" || tour || !localStorage.getItem(TOURED_KEY) || localStorage.getItem(TOURED_MV_KEY)) return;
+    const id = setTimeout(() => setTour(cur => cur || "mv"), 600);
+    return () => clearTimeout(id);
+  }, [page, tour]);
   const remoteHosts = data?.remote_hosts ?? [];
   const horizonHosts = useMemo(() => remoteHosts.filter(h => h.protocol === "HORIZON"), [remoteHosts]);
 
@@ -584,6 +607,7 @@ export default function App() {
         // width (1 of 2 columns), clipping the VM rows' controls. Mirrors how
         // `.mst-line-container` (remote assets) puts the span on the grid child.
         style={{ gridColumn: "1 / -1" }}
+        data-tour="vm-cluster"
         variants={{
           hidden: { opacity: 0, y: 15 },
           visible: { opacity: 1, y: 0, transition: { type: "spring", stiffness: 300, damping: 24 } }
@@ -830,7 +854,7 @@ export default function App() {
                     {page === "remote" && <RemotePage remoteHosts={mstHostsList} onConnect={(host, protocol, username) => connectHost.mutateAsync({ host, protocol, username })} onEdit={(host) => { setEditingHost(host); setShowAssetModal(true); }} onMemo={setMemoHost} onDelete={setConfirmDelete} onAdd={() => { setEditingHost(null); setAddProtocol("RDP"); setShowAssetModal(true); }} />}
                     {page === "snapshots" && <SnapshotsPage vms={vms} onSuccess={(msg) => { addToast(msg, "success"); addLog(`[SNAP] ${msg}`, "success"); }} onError={(msg) => { const e = parseError(msg); const shown = e.detail ? msg : t(e.bodyKey); addToast(shown, "error"); addLog(`[SNAP] ${shown}`, "error"); }} />}
                     {page === "events"    && <EventsPage logs={logs} onClear={() => setLogs([])} />}
-                    {page === "settings"  && <SettingsPage addToast={addToast} />}
+                    {page === "settings"  && <SettingsPage addToast={addToast} onReplayTour={startTour} />}
                   </div>
                 )}
               </Suspense>
@@ -883,6 +907,8 @@ export default function App() {
             ? <ConfirmModal title={t("modal.hideAsset.title")} message={t("modal.hideAsset.body")} confirmText={t("modal.hideAsset.confirm")} type="warning" onConfirm={handleDeleteHost} onClose={() => setConfirmDelete(null)} />
             : <ConfirmModal title={t("modal.deleteAsset.title")} message={t("modal.deleteAsset.body")} confirmText={t("modal.deleteAsset.confirm")} type="danger" onConfirm={handleDeleteHost} onClose={() => setConfirmDelete(null)} />)}
           {replaceAsk && <ConfirmModal title={t("modal.slotFull.title")} message={t("modal.slotFull.body", { name: replaceAsk.name })} confirmText={t("modal.slotFull.confirm")} cancelText={t("modal.slotFull.no")} type="warning" onConfirm={() => connectToSlot("current", replaceAsk)} onClose={() => setReplaceAsk(null)} />}
+          {tour === "app" && <ProductTour key="app" steps={APP_STEPS} onClose={closeTour} onFinish={finishAppTour} finishLabel="tour.startMulti" />}
+          {tour === "mv" && <ProductTour key="mv" steps={MULTIVIEW_STEPS} onClose={closeTour} />}
           {askElevate && <ConfirmModal title={t("error.denied.grant")} message={t("error.denied.confirm")} confirmText={t("error.denied.grant")} type="warning"
             onConfirm={() => { setAskElevate(false); api.relaunchAsAdmin().catch((e) => { if (!String(e).includes("HD_ELEVATE_CANCELLED")) setErrorModal({ title: t("error.denied.title"), body: t("error.denied.elevateFailed") }); }); }}
             onClose={() => setAskElevate(false)} />}

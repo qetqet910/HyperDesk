@@ -665,6 +665,7 @@ export function SwallowSlot({ id, assignedId, data, onAssign, onError, isVisible
       <div ref={contentRef} className="slot-content-area">
         <div
           ref={pillRef}
+          data-tour="slot-pill"
           className={`slot-header-bar ${isSwallowed ? "slot-header-bar--active" : ""} ${dragging ? "dragging" : ""} ${pillX < 0 ? "centered" : ""} ${isTucked ? "tucked" : ""}`}
           style={{ left: pillX }}
           onPointerDown={onPillPointerDown}
@@ -679,6 +680,7 @@ export function SwallowSlot({ id, assignedId, data, onAssign, onError, isVisible
           {isSwallowed ? (
             <button
               className="slot-change-btn"
+              data-tour="slot-name"
               onClick={async () => {
                 await api.unswallowWindow(id).catch(console.error);
                 setIsSwallowed(false);
@@ -690,13 +692,13 @@ export function SwallowSlot({ id, assignedId, data, onAssign, onError, isVisible
               <ChevronDown size={11} />
             </button>
           ) : (
-            <span className="slot-header-bar__label">
+            <span className="slot-header-bar__label" data-tour="slot-name">
               {assignedId ? (selectedConnection?.name ?? assignedId) : t("slot.empty")}
             </span>
           )}
           <div className="slot-header-right">
             {headerControls}
-            <button className="slot-action-btn close" onClick={handleDisconnect} disabled={!isSwallowed} title={t("slot.disconnect")}>
+            <button className="slot-action-btn close" data-tour="slot-close" onClick={handleDisconnect} disabled={!isSwallowed} title={t("slot.disconnect")}>
               <X size={14} />
             </button>
           </div>
@@ -704,7 +706,7 @@ export function SwallowSlot({ id, assignedId, data, onAssign, onError, isVisible
         {isGlitched && !isSwallowed && <div className="glitch-overlay-noise" />}
 
         {!assignedId && (
-          <div className="slot-empty" onClick={() => setShowSelector(true)}>
+          <div className="slot-empty" data-tour="slot-empty" onClick={() => setShowSelector(true)}>
             <Plus size={24} />
             <span>{t("slot.pick")}</span>
             {import.meta.env.DEV && (

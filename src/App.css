@@ -3156,3 +3156,37 @@ textarea:focus-visible,
      한 transform으로 합성해 두었는데, 여기서 다시 쓰면 그걸 덮어써서 필이 안 숨는다. */
   left: 50% !important;
 }
+
+/* ─── 첫 실행 투어 (ProductTour.tsx) ───
+   웹뷰 위 오버레이라 멀티뷰 세션 창(Win32)보다 아래다 — 그래서 투어 중엔 isOverlayActive로 세션을 숨긴다. */
+.tour-layer { position: fixed; inset: 0; z-index: 10000; }
+.tour-dim { position: absolute; inset: 0; }
+.tour-dim--full { background: rgba(0, 0, 0, 0.6); }
+.tour-hole {
+  position: absolute;
+  border-radius: 10px;
+  box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.6);
+  outline: 2px solid var(--accent-blue);
+  pointer-events: none;
+  transition: top 0.25s ease, left 0.25s ease, width 0.25s ease, height 0.25s ease;
+}
+.tour-card {
+  position: absolute;
+  width: 340px;
+  padding: 20px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  box-shadow: var(--shadow-lg);
+  word-break: keep-all;
+}
+.tour-card__progress { font-size: var(--fs-xs); color: var(--text-muted); margin-bottom: 6px; font-variant-numeric: tabular-nums; }
+.tour-card__title { font-size: 16px; font-weight: 800; color: var(--text-main); margin-bottom: 8px; }
+.tour-card__body { font-size: 13px; line-height: 1.6; color: var(--text-secondary); margin-bottom: 18px; }
+.tour-card__actions { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.tour-card__skip { background: transparent; border-color: transparent; color: var(--text-muted); }
+.tour-keys { display: flex; flex-direction: column; gap: 8px; margin: -6px 0 18px; }
+.tour-keys > div { display: flex; align-items: center; gap: 10px; }
+.tour-keys dt { width: 92px; flex-shrink: 0; }
+.tour-keys dd { margin: 0; font-size: 12px; color: var(--text-secondary); }
+@media (prefers-reduced-motion: reduce) { .tour-hole { transition: none; } }
