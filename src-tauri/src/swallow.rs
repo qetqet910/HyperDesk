@@ -2214,7 +2214,61 @@ fn restore_and_close(info: &SwallowInfo) {
     }
 }
 
+fn window_pid(hwnd: isize) -> u32 {
+    let mut pid = 0u32;
+    unsafe { let _ = GetWindowThreadProcessId(HWND(hwnd as *mut _), Some(&mut pid)); }
+    pid
+}
+
+fn has_visible_window(pid: u32) -> bool {
+    struct P { pid: u32, found: bool }
+    extern "system" fn cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let p = unsafe { &mut *(lparam.0 as *mut P) };
+        if window_pid(hwnd.0 as isize) == p.pid && unsafe { IsWindowVisible(hwnd) }.as_bool() { p.found = true; }
+        BOOL::from(!p.found)
+    }
+    let mut p = P { pid, found: false };
+    unsafe { let _ = EnumWindows(Some(cb), LPARAM(&mut p as *mut P as isize)); }
+    p.found
+}
+
+/// Horizon 클라이언트는 데스크톱 창을 닫아도, 우리가 숨겨둔 로그인/런처 창 때문에 보이는 창
+/// 하나 없이 백그라운드에 남는다. `grace` 뒤에도 보이는 창이 없으면 프로세스를 끝낸다(서버 세션은
+/// 로그오프가 아니라 연결 끊김). 종료 확인창이나 사용자가 따로 연 데스크톱이 보이면 두고,
+/// 다른 슬롯이 같은 프로세스를 쓰는 중이어도 둔다. 자식(`horizon-protocol.exe` 등)도 같이 끝낸다 —
+/// 실측(2026-12-04) 클라이언트와 함께 창 없이 남아 있었다. 핸들을 쥐고 있는 동안엔 pid가 재사용되지
+/// 않으므로 pid로 `taskkill /T`를 불러도 안전하다.
+fn reap_if_windowless(pid: u32, grace: std::time::Duration) -> Option<std::thread::JoinHandle<()>> {
+    use windows::Win32::System::Threading::{OpenProcess, TerminateProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE};
+    use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_TIMEOUT};
+    if pid == 0 { return None; }
+    let raw = unsafe { OpenProcess(PROCESS_TERMINATE | PROCESS_SYNCHRONIZE, false, pid) }.ok()?.0 as isize;
+    Some(std::thread::spawn(move || {
+        std::thread::sleep(grace);
+        let in_use = lock_state().values().any(|i| window_pid(i.child_hwnd) == pid);
+        let h = HANDLE(raw as *mut _);
+        unsafe {
+            let alive = WaitForSingleObject(h, 0) == WAIT_TIMEOUT;
+            if alive && !in_use && !has_visible_window(pid) {
+                use std::os::windows::process::CommandExt;
+                let tree = std::process::Command::new(r"C:\Windows\System32\taskkill.exe")
+                    .args(["/T", "/F", "/PID", &pid.to_string()])
+                    .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+                    .status();
+                if !tree.is_ok_and(|s| s.success()) { let _ = TerminateProcess(h, 0); }
+            }
+            let _ = CloseHandle(h);
+        }
+    }))
+}
+
 pub fn unswallow(slot_id: &str) -> Result<(), String> {
+    close_slot(slot_id);
+    Ok(())
+}
+
+/// Horizon이면 뒷정리 스레드를 돌려준다 — 앱 종료 경로는 기다려야 한다.
+fn close_slot(slot_id: &str) -> Option<std::thread::JoinHandle<()>> {
     // 체인 잔재 목록도 같이 비운다 — 안 지우면 다음 세션에서 남의 hwnd를 숨기려 든다.
     superseded().lock().unwrap_or_else(|e| e.into_inner()).remove(slot_id);
     // Invalidate any in-flight hunt for this slot FIRST — cancelling a connect
@@ -2224,10 +2278,11 @@ pub fn unswallow(slot_id: &str) -> Result<(), String> {
     bump_generation(slot_id);
     // Take the entry out under the lock, then release BEFORE the Win32 teardown.
     let removed = lock_state().remove(slot_id);
-    if let Some(info) = removed {
-        restore_and_close(&info);
-    }
-    Ok(())
+    let info = removed?;
+    // 창이 닫히기 전에 pid를 읽는다.
+    let horizon_pid = is_horizon_class(&info.class_name).then(|| window_pid(info.child_hwnd));
+    restore_and_close(&info);
+    reap_if_windowless(horizon_pid?, std::time::Duration::from_secs(3))
 }
 
 pub fn unswallow_all() {
@@ -2235,8 +2290,15 @@ pub fn unswallow_all() {
         let state = lock_state();
         state.keys().cloned().collect()
     };
-    for key in keys {
-        let _ = unswallow(&key);
+    // 전부 닫은 뒤에 기다린다. 바로 exit하면 뒷정리 스레드가 같이 죽는다.
+    let reapers: Vec<_> = keys.iter().filter_map(|k| close_slot(k)).collect();
+    // 기다리는 동안(최대 3초) 멈춘 창이 보이지 않게 먼저 숨긴다 — 종료 경로에서만 불린다.
+    if !reapers.is_empty() {
+        let main = HWND(MAIN_HWND.load(std::sync::atomic::Ordering::Relaxed) as *mut _);
+        if !main.0.is_null() { unsafe { let _ = ShowWindow(main, windows::Win32::UI::WindowsAndMessaging::SW_HIDE); } }
+    }
+    for r in reapers {
+        let _ = r.join();
     }
 }
 
@@ -3659,6 +3721,34 @@ mod tests {
         }
     }
 
+
+    #[test]
+    fn a_windowless_leftover_process_is_reaped() {
+        use std::os::windows::process::CommandExt;
+        // cmd → ping: 부모만 끝내면 ping이 남는다. 둘 다 끝나야 한다.
+        let mut child = std::process::Command::new("cmd")
+            .args(["/c", "ping -n 30 127.0.0.1 >nul"])
+            .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        super::reap_if_windowless(child.id(), std::time::Duration::from_millis(100))
+            .expect("handle")
+            .join()
+            .unwrap();
+        // taskkill은 별도 프로세스라 병렬 테스트 중엔 늦게 끝날 수 있다 — 최대 5초 기다린다.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while child.try_wait().unwrap().is_none() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let exited = child.try_wait().unwrap().is_some();
+        let _ = child.kill();
+        assert!(exited);
+        let orphans = std::process::Command::new("wmic")
+            .args(["process", "where", &format!("ParentProcessId={}", child.id()), "get", "ProcessId"])
+            .output().map(|o| String::from_utf8_lossy(&o.stdout).trim().lines().count()).unwrap_or(0);
+        assert!(orphans <= 1, "grandchild survived"); // 1 = 헤더 줄만
+    }
 
     // The invariant that fixes the white-border bug: the swallowed frame is
     // positioned/sized so the CONTENT (client area, inset by the symmetric
