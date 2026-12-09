@@ -19,7 +19,7 @@
     menuHostsL: "이 PC에서 찾은 호스트와 지연 시간",
     cta: "HyperDesk 받기",
     ctaSource: "GitHub에서 소스 보기",
-    pillA: "버전 1.5.0",
+    pillA: "버전 1.5.1",
     pillB: "릴리스 노트 보기",
     h1: "RDP와 <span class=\"nowrap\">Hyper-V를</span> 한 앱에서",
     lead: "원격 세션 4개를 띄워 두고 Alt+1~4로 오가세요. 나머지 세션은 뒤에서 연결된 채 돌아갑니다. Microsoft Store에서 무료.",
