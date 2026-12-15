@@ -4,9 +4,6 @@
   "capabilities": {
     "general": [
       "internetClient"
-    ],
-    "restricted": [
-      "allowElevation"
     ]
   },
   "extensions": {

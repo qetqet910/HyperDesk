@@ -822,6 +822,9 @@ fn has_hyperv_rights() -> bool {
 /// RDP 기록(전부 사용자별)이 안 보인다. 그 경우엔 버튼 대신 그룹 추가 안내를 보인다.
 #[tauri::command]
 pub fn can_relaunch_as_admin() -> bool {
+    // Store(MSIX) 설치본은 막는다 — 승격 실행엔 제한 capability `allowElevation`이 필요한데, 그걸 넣었더니
+    // v1.5.1 Store 인증이 수동 심사로 1주일 넘게 멈췄다(2026-12). 버튼 대신 그룹 추가 안내가 뜬다.
+    if is_packaged() { return false; }
     use windows::Win32::Security::{GetTokenInformation, TokenElevationType, TokenElevationTypeLimited, TOKEN_ELEVATION_TYPE, TOKEN_QUERY};
     use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
     unsafe {
