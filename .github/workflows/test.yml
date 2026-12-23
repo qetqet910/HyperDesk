@@ -1,0 +1,32 @@
+name: Test
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_call: # store-submit.yml이 제출 전에 부른다
+
+permissions:
+  contents: read
+
+jobs:
+  frontend:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - run: npm ci
+      - run: npm run build
+      - run: npm test
+
+  rust:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      # tauri::generate_context!가 컴파일 때 frontendDist(../dist)를 찾는다. 테스트엔 내용이 필요 없다.
+      - run: New-Item -ItemType Directory dist | Out-Null; Set-Content dist/index.html ''
+      - run: cargo test --lib
+        working-directory: src-tauri
