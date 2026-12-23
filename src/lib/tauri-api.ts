@@ -198,4 +198,5 @@ export const api = {
   clearAppData: () => invoke<void>("clear_app_data"),
   relaunchAsAdmin: () => invoke<void>("relaunch_as_admin"),
   canRelaunchAsAdmin: () => invoke<boolean>("can_relaunch_as_admin"),
+  hypervGroupHelp: () => invoke<{ in_group: boolean; command: string }>("hyperv_group_help"),
 };

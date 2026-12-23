@@ -143,6 +143,17 @@ export default function App() {
   // 표준 사용자면 관리자 재실행이 다른 계정으로 뜬다(commands.rs can_relaunch_as_admin) — 그땐 안내만.
   const [canElevate, setCanElevate] = useState(false);
   useEffect(() => { api.canRelaunchAsAdmin().then(setCanElevate).catch(() => {}); }, []);
+  // 그룹에 없는 것과, 넣었는데 다시 로그인하지 않은 것을 나눠 안내한다(commands.rs hyperv_group_help).
+  const denied = !!data?.vm_error && parseError(data.vm_error).titleKey === "error.denied.title";
+  const [groupHelp, setGroupHelp] = useState<{ in_group: boolean; command: string } | null>(null);
+  useEffect(() => {
+    if (!denied) return;
+    // 안내를 보고 명령을 실행하고 돌아오면 바로 "다시 시작하세요"로 바뀌게 창 포커스마다 다시 본다.
+    const load = () => { api.hypervGroupHelp().then(setGroupHelp).catch(() => {}); };
+    load();
+    window.addEventListener("focus", load);
+    return () => window.removeEventListener("focus", load);
+  }, [denied]);
   const isOverlayActive = !!(showAssetModal || confirmDelete || showVmSettings || errorModal || showSearch || memoHost || replaceAsk || !!tour || askElevate);
 
   // ── Data ──
@@ -632,9 +643,18 @@ export default function App() {
                 <AlertTriangle size={16} color="var(--accent-red)" style={{ flexShrink: 0, marginTop: "1px" }} />
                 <div>
                   <div style={{ fontSize: "12px", fontWeight: 700, color: "var(--accent-red)" }}>{err.title}</div>
-                  <div style={{ fontSize: "11px", color: "var(--text-muted)", marginTop: "2px" }}>{parsed.titleKey === "error.denied.title" && !canElevate && !parsed.detail ? t("error.denied.bodyStd") : err.body}</div>
+                  <div style={{ fontSize: "11px", color: "var(--text-muted)", marginTop: "2px" }}>{!denied ? err.body : groupHelp?.in_group ? t("error.denied.bodyRelogin") : canElevate ? err.body : groupHelp ? t("error.denied.bodyStd") : null}</div>
+                  {denied && !canElevate && groupHelp && !groupHelp.in_group && (
+                    <>
+                      <code style={{ display: "block", marginTop: "8px", fontSize: "11px", color: "var(--text-main)", userSelect: "text", wordBreak: "break-all" }}>{groupHelp.command}</code>
+                      <button className="hd-btn hd-btn--small" style={{ marginTop: "8px" }}
+                        onClick={() => navigator.clipboard.writeText(groupHelp.command).then(() => addToast(t("error.denied.copied"), "success")).catch(handleError)}>
+                        {t("error.denied.copy")}
+                      </button>
+                    </>
+                  )}
                   {/* 매니페스트는 asInvoker 그대로 — 필요한 사람만 관리자로 다시 연다(commands.rs relaunch_as_admin). */}
-                  {parsed.titleKey === "error.denied.title" && canElevate && (
+                  {denied && canElevate && (
                     <button
                       className="hd-btn hd-btn--small"
                       style={{ marginTop: "8px" }}

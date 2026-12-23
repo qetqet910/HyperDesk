@@ -817,6 +817,55 @@ fn has_hyperv_rights() -> bool {
     token_in_group("S-1-5-32-544") || token_in_group("S-1-5-32-578")
 }
 
+/// 현재 사용자 SID 문자열(`S-1-5-21-…`).
+fn current_user_sid() -> Option<String> {
+    use windows::Win32::Foundation::{CloseHandle, HANDLE, HLOCAL, LocalFree};
+    use windows::Win32::Security::{GetTokenInformation, TokenUser, TOKEN_QUERY, TOKEN_USER};
+    use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
+    use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+    use windows::core::PWSTR;
+    unsafe {
+        let mut token = HANDLE::default();
+        OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).ok()?;
+        let mut len = 0u32;
+        let _ = GetTokenInformation(token, TokenUser, None, 0, &mut len);
+        // TOKEN_USER는 포인터 정렬이 필요하다 — u8 버퍼면 정렬이 보장되지 않는다.
+        let mut buf = vec![0u64; (len as usize).div_ceil(8)];
+        let got = GetTokenInformation(token, TokenUser, Some(buf.as_mut_ptr() as *mut _), len, &mut len);
+        let _ = CloseHandle(token);
+        got.ok()?;
+        let user = &*(buf.as_ptr() as *const TOKEN_USER);
+        let mut s = PWSTR::null();
+        ConvertSidToStringSidW(user.User.Sid, &mut s).ok()?;
+        let out = s.to_string().ok();
+        let _ = LocalFree(HLOCAL(s.0 as *mut _));
+        out
+    }
+}
+
+#[derive(serde::Serialize)]
+pub struct HypervGroupHelp {
+    /// 그룹엔 이미 있는데 토큰에만 없다 = 다시 로그인하면 된다.
+    in_group: bool,
+    /// 관리자 PowerShell에 붙여 넣을 명령.
+    command: String,
+}
+
+/// Hyper-V 권한이 없을 때의 안내 재료. 그룹 소속은 **로그인할 때** 토큰에 들어가므로 "그룹에 없음"과
+/// "넣었는데 아직 다시 로그인 안 함"은 할 일이 다르다 — 구분 없이 안내하면 넣어도 안 되는 것처럼 보인다.
+/// 명령은 그룹·계정 모두 SID로 쓴다(그룹 이름은 OS 언어마다 다를 수 있고, 관리자 창의 사용자는 다른 계정일 수 있다).
+#[tauri::command]
+pub async fn hyperv_group_help() -> Result<HypervGroupHelp, String> {
+    let sid = current_user_sid().ok_or("current user SID unavailable")?;
+    let command = format!("Add-LocalGroupMember -SID S-1-5-32-578 -Member '{sid}'");
+    // 조회 실패(지워진 계정이 그룹에 남은 PC 등)는 "모름"이라 추가 안내로 둔다 — 이미 있으면 그 명령이 알려 준다.
+    let in_group = tokio::task::spawn_blocking(|| {
+        run_powershell(r#"Get-LocalGroupMember -SID S-1-5-32-578 -ErrorAction Stop | ForEach-Object { "$($_.SID)" }"#)
+    }).await.map_err(|e| e.to_string())?
+        .is_ok_and(|out| out.lines().any(|l| l.trim() == sid));
+    Ok(HypervGroupHelp { in_group, command })
+}
+
 /// 관리자 권한으로 다시 열어도 **같은 계정**인가 — 관리자 그룹 계정의 제한 토큰(UAC 분할)일 때만 참.
 /// 표준 사용자는 UAC 창에 다른 관리자 계정을 넣게 되고, 그러면 앱이 그 계정으로 떠서 원격 자산·메모·
 /// RDP 기록(전부 사용자별)이 안 보인다. 그 경우엔 버튼 대신 그룹 추가 안내를 보인다.
@@ -2521,6 +2570,8 @@ mod tests {
              $p.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) -or $p.IsInRole([Security.Principal.SecurityIdentifier]'S-1-5-32-578')",
         ).unwrap();
         assert_eq!(super::has_hyperv_rights(), ps.trim().eq_ignore_ascii_case("true"));
+        let ps_sid = super::run_powershell("[Security.Principal.WindowsIdentity]::GetCurrent().User.Value").unwrap();
+        assert_eq!(super::current_user_sid().as_deref(), Some(ps_sid.trim()));
     }
 
     /// 실기기 프로브(수동, Hyper-V 권한 필요 — 임시 VM을 만들고 지운다):
