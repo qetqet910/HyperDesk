@@ -6,11 +6,12 @@ import { join } from "node:path";
 
 const [outDir, lang = "en"] = process.argv.slice(2);
 const W = 1280, H = 720, PORT = 9334;
-const EDGE = "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe";
+// Edge로 바꾸지 말 것 — headless Edge가 이 PC에서 블루스크린을 냈다(2026-12-23).
+const CHROME = "C:/Program Files/Google/Chrome/Application/chrome.exe";
 const dir = join(outDir, lang);
 mkdirSync(dir, { recursive: true });
 
-const edge = spawn(EDGE, [
+const browser = spawn(CHROME, [
   "--headless=new", "--disable-gpu", "--hide-scrollbars", "--force-device-scale-factor=1",
   `--remote-debugging-port=${PORT}`, `--user-data-dir=${join(outDir, "profile-rec")}`, `--window-size=${W},${H}`,
   "about:blank",
@@ -22,7 +23,7 @@ for (let i = 0; i < 50 && !target; i++) {
   await sleep(200);
   try { target = (await (await fetch(`http://127.0.0.1:${PORT}/json`)).json()).find((t) => t.type === "page"); } catch { /* not up yet */ }
 }
-if (!target) { edge.kill(); throw new Error("no CDP target"); }
+if (!target) { browser.kill(); throw new Error("no CDP target"); }
 
 const ws = new WebSocket(target.webSocketDebuggerUrl);
 await new Promise((r) => ws.addEventListener("open", r, { once: true }));
@@ -41,7 +42,7 @@ await send("Emulation.setDeviceMetricsOverride", { width: W, height: H, deviceSc
 // 언어·테마·시작 페이지를 심고 다시 로드한다(임시 페이지를 public/에 두지 않으려고).
 await send("Page.navigate", { url: "http://localhost:1420/" });
 await sleep(1500);
-await run(`localStorage.setItem("hd_page","dashboard");
+await run(`localStorage.setItem("hd_page","dashboard"); localStorage.setItem("hd_onboarded","1"); localStorage.setItem("hd_onboarded_mv","1");
   localStorage.setItem("hyperdesk_settings", JSON.stringify({ ...JSON.parse(localStorage.getItem("hyperdesk_settings")||"{}"), lang: "${lang}", theme: "dark" }))`);
 await send("Page.navigate", { url: "http://localhost:1420/" });
 await sleep(6000); // 로딩 화면 + 첫 폴링 + 차트 애니메이션
@@ -87,4 +88,4 @@ await recorder;
 writeFileSync(join(dir, "frames.json"), JSON.stringify(frames));
 console.log(lang, frames.length, "frames");
 ws.close();
-edge.kill();
+browser.kill();

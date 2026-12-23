@@ -5,12 +5,13 @@ import { writeFileSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 
 const [outDir, lang, ...pages] = process.argv.slice(2);
-const EDGE = "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe";
+// Edge로 바꾸지 말 것 — headless Edge가 이 PC에서 블루스크린을 냈다(2026-12-23).
+const CHROME = "C:/Program Files/Google/Chrome/Application/chrome.exe";
 const PORT = 9333;
 const profile = join(outDir, `profile-cdp-${lang}`);
 mkdirSync(outDir, { recursive: true });
 
-const edge = spawn(EDGE, [
+const browser = spawn(CHROME, [
   "--headless=new", "--disable-gpu", "--hide-scrollbars", "--force-device-scale-factor=1",
   `--remote-debugging-port=${PORT}`, `--user-data-dir=${profile}`, "--window-size=1920,1080",
   "about:blank",
@@ -25,7 +26,7 @@ for (let i = 0; i < 50 && !target; i++) {
     target = list.find((t) => t.type === "page");
   } catch { /* not up yet */ }
 }
-if (!target) { edge.kill(); throw new Error("no CDP target"); }
+if (!target) { browser.kill(); throw new Error("no CDP target"); }
 
 const ws = new WebSocket(target.webSocketDebuggerUrl);
 await new Promise((r) => ws.addEventListener("open", r, { once: true }));
@@ -74,4 +75,4 @@ for (const page of pages) {
   console.log("wrote", file);
 }
 ws.close();
-edge.kill();
+browser.kill();

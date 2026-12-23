@@ -15,8 +15,7 @@
 
   <br />
 
-  <!-- 설치는 Microsoft Store 경유 — Microsoft가 서명·검증하고 자동 업데이트한다.
-       GitHub 릴리즈의 .msixbundle은 Store 제출용 미서명 원본이라 직접 설치되지 않는다. -->
+  <!-- 설치는 Microsoft Store 경유 — Microsoft가 서명·검증하고 자동 업데이트한다. -->
   [![Get it from Microsoft Store](https://img.shields.io/badge/Microsoft%20Store-설치하기-0078D6?style=for-the-badge&logo=microsoftstore&logoColor=white)](https://apps.microsoft.com/detail/9NPVXL622ZQQ)
 </div>
 
@@ -133,8 +132,8 @@ HyperDesk는 React 19 앱이지만, 브라우저를 통째로 싸 들고 다니�
 
 > **[▶ Microsoft Store에서 설치](https://apps.microsoft.com/detail/9NPVXL622ZQQ)**
 
-> ⚠️ GitHub 릴리즈에 첨부되는 `.msixbundle`은 **Store 제출용 미서명 원본**이라 직접 설치되지
-> 않습니다. 위 Store 링크를 이용해 주세요.
+> 일부 [GitHub 릴리즈](https://github.com/qetqet910/HyperDesk/releases)에는 수동 설치용으로 Store가
+> 서명한 `.msixbundle`도 있습니다. Store 인증이 끝난 뒤 올리므로 새 릴리즈에는 아직 없을 수 있습니다.
 
 **요구 사항**
 
@@ -163,7 +162,7 @@ HyperDesk에는 사용 통계, 분석, 계정이 없고 개발자에게 아무�
 
 | 증상 | 확인할 것 |
 |---|---|
-| VM이 안 보이거나 시작·중지가 권한 오류로 실패 | 대시보드의 **권한 받기** 버튼(관리자 승인 1회)을 누르거나 계정을 로컬 **Hyper-V Administrators** 그룹에 직접 추가한 뒤, 로그아웃했다가 다시 로그인하세요. |
+| VM이 안 보이거나 시작·중지가 권한 오류로 실패 | 계정이 로컬 **Hyper-V Administrators** 그룹에 있어야 합니다. 대시보드에 나오는 명령을 복사해 관리자 권한으로 연 PowerShell에서 한 번 실행한 뒤 PC를 다시 시작하세요(화면 잠금이나 앱 재시작으로는 적용되지 않습니다). |
 | Hyper-V 슬롯에 "콘솔이 관리자 권한으로 열려 있다"는 안내가 뜸 | Hyper-V 관리자에서 연 콘솔은 관리자 권한이라 HyperDesk로 가져올 수 없습니다. 그 콘솔 창을 닫고 다시 연결하세요. |
 | `Alt+1`~`4`가 이유 없이 안 먹음 | 작업 관리자에 예전에 실행한 `hyperdesk.exe`가 남아 있는지 확인하세요. 남은 인스턴스가 단축키를 쥐고 있으니 종료하고 HyperDesk를 다시 실행하세요. |
 | `rdp://` 링크를 열면 "localhost에 연결할 수 없음" 화면이 뜸 | 링크가 개발용 빌드에 연결돼 있는 상태입니다. 그 빌드의 설정에서 `rdp://` 링크 등록을 해제한 뒤, 링크를 다시 열어 설치된 HyperDesk를 고르세요. |

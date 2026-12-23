@@ -15,9 +15,7 @@
 
   <br />
 
-  <!-- Install via the Microsoft Store — MS signs, verifies and auto-updates it.
-       The .msixbundle on GitHub Releases is the unsigned submission artifact and
-       will not install directly. -->
+  <!-- Install via the Microsoft Store — MS signs, verifies and auto-updates it. -->
   [![Get it from Microsoft Store](https://img.shields.io/badge/Microsoft%20Store-Install-0078D6?style=for-the-badge&logo=microsoftstore&logoColor=white)](https://apps.microsoft.com/detail/9NPVXL622ZQQ)
 </div>
 
@@ -148,8 +146,9 @@ it updated.
 
 > **[▶ Install from the Microsoft Store](https://apps.microsoft.com/detail/9NPVXL622ZQQ)**
 
-> ⚠️ The `.msixbundle` attached to GitHub Releases is the **unsigned Store submission
-> artifact**. It will not install directly; use the Store link above.
+> Some [GitHub Releases](https://github.com/qetqet910/HyperDesk/releases) also carry the
+> Store-signed `.msixbundle` for manual installs. It is added after Store certification, so a
+> new release may not have one yet.
 
 **Requirements**
 
@@ -179,7 +178,7 @@ works on air-gapped networks. The full list of what it reads, stores and connect
 
 | Symptom | What to check |
 |---|---|
-| VMs don't appear, or Start/Stop fails with a permission error | Press **Get access** on the dashboard (one admin approval) or add your account to the local **Hyper-V Administrators** group yourself, then sign out and back in. |
+| VMs don't appear, or Start/Stop fails with a permission error | Your account needs to be in the local **Hyper-V Administrators** group. Copy the command shown on the dashboard, run it once in PowerShell opened as administrator, then restart the PC (locking the screen or restarting the app is not enough). |
 | A Hyper-V slot says the console is open as administrator | A console opened from Hyper-V Manager runs elevated and can't be moved into HyperDesk. Close that console window and connect again. |
 | `Alt+1`–`4` stops working for no clear reason | Check Task Manager for a leftover `hyperdesk.exe` from an earlier run. An old instance holds the shortcuts; end it and restart HyperDesk. |
 | An `rdp://` link opens a "can't reach localhost" page | The link is registered to a development build. In that build's Settings, remove the `rdp://` link registration, then open the link again and pick the installed HyperDesk. |
