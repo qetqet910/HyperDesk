@@ -1,223 +1,124 @@
 <div align="center">
-  <img src="src/assets/logo.png" width="80" height="80" alt="HyperDesk Logo" />
+  <img src="src/assets/logo.png" width="80" height="80" alt="HyperDesk 로고" />
   <h1>HyperDesk</h1>
-  <p><b>Hyper-V 콘솔, 원격 데스크톱, Horizon 데스크톱을 앱 하나 안에서 진짜 창 그대로 띄웁니다.</b></p>
+  <p>Hyper-V 콘솔, 원격 데스크톱, Horizon 데스크톱을 창 하나에서.<br /><code>Alt+1</code>~<code>4</code>로 바로 전환합니다.</p>
 
-  [![Tauri v2](https://img.shields.io/badge/Tauri-v2-24C8DB?style=flat-square&logo=tauri&logoColor=white)](https://tauri.app/)
-  [![React 19](https://img.shields.io/badge/React-19-61DAFB?style=flat-square&logo=react&logoColor=white)](https://react.dev/)
-  [![Rust](https://img.shields.io/badge/Rust-1.80%2B-000000?style=flat-square&logo=rust&logoColor=white)](https://www.rust-lang.org/)
-  [![Windows Only](https://img.shields.io/badge/Platform-Windows-0078D6?style=flat-square&logo=windows&logoColor=white)](#)
-  [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg?style=flat-square)](LICENSE)
-
-  <br />
+  [![Microsoft Store](https://img.shields.io/badge/Microsoft%20Store-설치하기-0078D6?style=flat-square)](https://apps.microsoft.com/detail/9NPVXL622ZQQ)
+  [![Release](https://img.shields.io/github/v/release/qetqet910/HyperDesk?style=flat-square)](https://github.com/qetqet910/HyperDesk/releases)
+  [![License: MIT](https://img.shields.io/badge/License-MIT-green?style=flat-square)](LICENSE)
 
   [English](README.md) · **한국어**
 
-  <br />
-
-  <!-- 설치는 Microsoft Store 경유 — Microsoft가 서명·검증하고 자동 업데이트한다. -->
-  [![Get it from Microsoft Store](https://img.shields.io/badge/Microsoft%20Store-설치하기-0078D6?style=for-the-badge&logo=microsoftstore&logoColor=white)](https://apps.microsoft.com/detail/9NPVXL622ZQQ)
+https://github.com/user-attachments/assets/d6d40144-e953-4745-80d1-d9f6fb0d7b3f
 </div>
 
----
+HyperDesk는 원격 세션을 최대 4개까지 띄워 두고 한 번에 하나씩 큰 화면으로 보여 주는 Windows
+앱입니다. 전환할 때 다시 연결하거나 불러오지 않고, 나머지 세션은 뒤에서 계속 돌아갑니다.
 
-<div align="center">
-  <img width="960" alt="HyperDesk 데모: 창 하나에서 세션 4개를 Alt+1~4로 전환" src="docs/demo.gif" />
-</div>
+세션은 프로토콜을 새로 구현한 것이 아니라 실제 클라이언트 창(`mstsc.exe`, `vmconnect.exe`,
+Omnissa Horizon Client)을 HyperDesk에 붙인 것입니다. 클립보드 공유와 Windows에 저장된 자격 증명도
+평소처럼 쓸 수 있습니다.
 
-## 무엇을 하나
+## 설치
 
-원격 세션 4개를 띄워 두고, 키 하나로 오갑니다.
+**[Microsoft Store에서 설치](https://apps.microsoft.com/detail/9NPVXL622ZQQ)**
 
-`Alt+1`, `Alt+2`, `Alt+3`, `Alt+4`를 누르면 해당 세션이 즉시 화면을 채웁니다. 다시 연결하지도,
-다시 불러오지도 않고, 떠나온 세션은 뒤에서 계속 돌아갑니다. 네 개를 작게 나눠 보는 대신,
-한 번에 하나를 큰 화면으로 보고 키 하나로 넘깁니다.
+- Windows 10 또는 11, [WebView2 Runtime](https://developer.microsoft.com/en-us/microsoft-edge/webview2/)
+  (Windows 11에는 기본 포함)
+- VM 관리: Hyper-V 기능이 켜져 있고, 계정이 로컬 **Hyper-V Administrators** 그룹에 있어야 함
+- Horizon 세션: Omnissa Horizon Client
 
-이게 가능한 건 세션이 진짜 클라이언트 창이기 때문입니다. 원격 데스크톱 연결(`mstsc.exe`),
-Hyper-V 콘솔(`vmconnect.exe`), Omnissa Horizon 클라이언트 창을 HyperDesk 창이 소유한
-창(Win32 `GWLP_HWNDPARENT`)으로 붙여 슬롯 위에 맞춰 둡니다. 화면 캡처도, 프로토콜을 새로 구현한 것도 아니어서 원래 클라이언트의
-동작이 그대로 따라옵니다. 클립보드 공유와 Windows에 저장된 자격 증명도 그대로 씁니다.
-
-그 밖에 VM 시작·중지, 스냅샷, VM별 자원 사용량, Hyper-V 이벤트 로그 같은 일상 작업을
-대시보드에서 하고, `Ctrl+K` 팔레트로 어디든 바로 갑니다.
-
-## Electron이 아니라 React + Tauri
-
-HyperDesk는 React 19 앱이지만, 브라우저를 통째로 싸 들고 다니지 않습니다.
-
-- **가볍습니다.** Chromium을 따로 넣지 않고, Tauri v2를 통해 Windows에 이미 들어 있는
-  WebView2 엔진으로 화면을 그립니다.
-- **무거운 일은 Rust로.** 창 임베드, 키보드 훅, Hyper-V PowerShell 연동, 레지스트리 탐색을
-  Rust로 Win32 API에 직접 붙여 짰습니다. 중간에 네이티브 애드온 계층이 없습니다.
-- **화면은 React로.** React 19 + TypeScript, 실시간 데이터는 TanStack Query, 세션 전환
-  애니메이션은 Framer Motion, 그래프는 Recharts입니다.
-- **잠가 두었습니다.** 웹 계층은 엄격한 콘텐츠 보안 정책(CSP)과 Tauri 권한 체계 아래에서
-  돌고, Rust 쪽과는 타입이 붙은 명령 모듈 하나(`src/lib/tauri-api.ts`)로만 대화합니다.
-
-재미있는 부분은 Tauri/WebView2 창이 다른 프로그램의 네이티브 창을 품고, React 레이아웃에 맞춰
-함께 움직인다는 점입니다. 어떻게 동작하는지, 어떤 Win32 함정을 만났는지는
-[CLAUDE.md](CLAUDE.md)에 정리돼 있습니다.
+HyperDesk 자체는 관리자 권한 없이 실행됩니다. 일부 [릴리즈](https://github.com/qetqet910/HyperDesk/releases)에는
+수동 설치용으로 Store가 서명한 `.msixbundle`도 있습니다.
 
 ## 기능
 
+- **VM 제어:** 시작·중지·저장·일시정지, 메모리·CPU 수 변경, 새 VM 만들기
+- **스냅샷:** 만들기, 되돌리기, 삭제
+- **원격 자산:** RDP 접속 기록과 Horizon 서버를 자동으로 찾고, 호스트·메모·태그를 직접 추가
+- **모니터링:** VM과 호스트 자원 사용량, 호스트 응답 여부, 가상 스위치, Hyper-V 이벤트 로그
+- **커맨드 팔레트:** 검색, 이동, 주소를 입력해 바로 연결
+- **`rdp://` 링크:** 슬롯에서 바로 열기
+- **전체화면:** 세션이 화면 전체를 사용
+- **화면 설정:** 다크·라이트·Windows 9x 테마, 한국어·영어
+
 <div align="center">
-  <img width="930" alt="HyperDesk 둘러보기: 대시보드, 가상 머신, 원격 자산, 스냅샷, Ctrl+K 팔레트" src="docs/demo-ko.gif" />
+  <img width="960" alt="HyperDesk 둘러보기: 대시보드, 가상 머신, 원격 자산, 스냅샷, 커맨드 팔레트" src="docs/demo-ko.gif" />
 </div>
-
-### 세션 전환 (SwallowGrid™)
-
-- **슬롯 안의 진짜 창.** RDP·Hyper-V 콘솔·Horizon 세션을 앱 안에 넣고, 창 이동·크기 변경·
-  레이아웃 전환에도 슬롯을 따라가게 합니다.
-- **4개 동시 유지, 1개 표시.** 세션 4개가 동시에 돌고, `Alt+1`~`4`나 오른쪽 세션 목록으로
-  전환합니다. 숨은 슬롯의 세션도 계속 살아 있습니다.
-- **VM 이름으로 찾는 Hyper-V 콘솔.** VMConnect 창을 제목의 VM 이름으로 찾아서, VMConnect가
-  이미 떠 있는 인스턴스로 넘겨 버리는 경우에도 맞는 콘솔이 맞는 슬롯에 들어갑니다. 리본과
-  테두리는 잘라내서 게스트 화면만 보입니다.
-- **Horizon 데스크톱.** Horizon의 화면 영역을 슬롯에 고정하고 연결 바는 숨깁니다.
-- **떠 있는 헤더.** 세션 위에 얇은 헤더가 떠 있고 좌우로 옮길 수 있습니다. 연결 이름,
-  전체화면 버튼, 연결 해제 버튼이 있고, VM 전체화면에서는 1~4 슬롯 전환 버튼도 나옵니다.
-  전체화면에서는 위로 접혀 있다가 마우스를 화면 위쪽 끝에 대면 내려옵니다.
-- **두 가지 전체화면.** `F11`은 앱 창을 전체화면으로, VM 전체화면 버튼은 앱 UI까지 숨겨
-  세션이 화면 전체를 쓰게 합니다. 어느 쪽이든 해제하면 들어가기 직전 상태로 돌아갑니다.
-  `Esc`로 나옵니다.
-- **멈추지 않는 구조.** `AttachThreadInput`을 쓰지 않아서, 임베드된 클라이언트가 인증서·
-  로그인 창을 띄워도 HyperDesk가 멈추지 않습니다.
-
-### VM · 원격 자산 관리
-
-- **VM 제어.** 시작·중지·저장·재개·일시정지, 메모리·프로세서 수 변경, 새 VM 만들기.
-- **스냅샷.** 대시보드에서 만들고, 되돌리고, 지웁니다.
-- **원격 자산.** 레지스트리에서 찾은 RDP 접속 기록·Horizon 서버와 직접 추가한 호스트를
-  합쳐 보여 줍니다. 자동으로 찾은 항목도 이름 변경·숨김·삭제가 됩니다.
-- **메모와 태그.** VM과 호스트마다 메모와 태그를 붙이고, 커맨드 팔레트에서 `@태그`로
-  걸러 봅니다.
-- **빠른 연결.** `Ctrl+K`에서 주소를 입력하고 Enter.
-- **`rdp:` 링크.** `rdp://` 링크를 여는 앱으로 HyperDesk를 고를 수 있습니다. 링크의 호스트를
-  원격 자산에 추가하고 슬롯에서 엽니다. 링크에서는 주소와 사용자 이름만 받고, 그 밖의
-  `.rdp` 설정은 무시합니다. 설정에서 목록에서 다시 뺄 수 있습니다.
-
-### 모니터링
-
-- **자원 사용량.** VM별 CPU·메모리·디스크 여유·IP·가동 시간, 그리고 세션 옆에 호스트 PC의
-  CPU·메모리·디스크 그래프.
-- **호스트 상태.** 원격 호스트마다 짧은 TCP 확인을 해서, 접속하기 전에 꺼진 호스트가 보입니다.
-- **네트워크.** Hyper-V 가상 스위치, VM별로 연결된 스위치, 호스트 네트워크 트래픽.
-- **이벤트 로그.** 최근 Hyper-V 이벤트(VMMS·Worker 로그)와 HyperDesk 자체 활동 기록.
-- **세션 종료 감지.** 임베드된 클라이언트가 종료되거나 죽으면 슬롯이 알아채고, 죽은 창 대신
-  "다시 연결" 버튼을 보여 줍니다. 저절로 다시 붙지는 않아서, VM 안에서 로그오프한 세션은
-  닫힌 채로 남습니다.
-
-### 일상 사용
-
-- **커맨드 팔레트.** `Ctrl+K`로 검색, 이동, VM·호스트 작업.
-- **테마 3종.** 다크, 라이트, Windows 9x 레트로.
-- **영어 · 한국어.** OS 언어로 정해지고 설정에서 바꿀 수 있습니다.
-- **깔끔한 종료.** HyperDesk를 닫으면 임베드된 창을 모두 풀어 주고 그 세션을 끝내서, 닫힌 앱
-  안에 클라이언트가 갇혀 남지 않습니다.
-- **접이식 사이드바.** `Ctrl+B`.
 
 ## 단축키
 
 | 키 | 동작 |
 |---|---|
-| `Alt+1` ~ `Alt+4` | 슬롯 전환 (세션에 포커스가 있어도 동작) |
-| `F11` | 앱 전체화면 켜기/끄기 (멀티 뷰) |
-| `Esc` | 전체화면 / VM 전체화면 해제 |
+| `Alt+1` ~ `Alt+4` | 세션 전환 (세션에 포커스가 있어도 동작) |
 | `Ctrl+K` | 커맨드 팔레트 |
 | `Ctrl+B` | 사이드바 접기/펴기 |
-
-## 설치
-
-**Microsoft Store**에서 설치하세요. Microsoft가 패키지를 서명·검증하고 자동으로 업데이트합니다.
-
-> **[▶ Microsoft Store에서 설치](https://apps.microsoft.com/detail/9NPVXL622ZQQ)**
-
-> 일부 [GitHub 릴리즈](https://github.com/qetqet910/HyperDesk/releases)에는 수동 설치용으로 Store가
-> 서명한 `.msixbundle`도 있습니다. Store 인증이 끝난 뒤 올리므로 새 릴리즈에는 아직 없을 수 있습니다.
-
-**요구 사항**
-
-- Windows 10 또는 11, [WebView2 Runtime](https://developer.microsoft.com/en-us/microsoft-edge/webview2/)
-  (Windows 11에는 기본 포함).
-- VM을 관리하려면 Hyper-V 기능이 켜져 있어야 하고, 사용자 계정이 로컬
-  **Hyper-V Administrators** 그룹에 속해야 합니다(`Get-VM`, `Start-VM` 등). HyperDesk 자체는
-  관리자 권한 없이 실행되며, 창 임베드에도 관리자 권한이 필요 없습니다.
-- Horizon 슬롯을 쓰려면 Omnissa Horizon Client가 설치돼 있어야 합니다.
-
-## 알려진 제한
-
-- **RDP 해상도.** 기본 원격 데스크톱 클라이언트는 연결 중에 해상도를 바꾸지 못합니다. 창 모드
-  슬롯에서는 화면을 줄여 맞추므로(스마트 크기 조정) 흐릿할 수 있습니다. 전체화면에서는 세션
-  해상도 그대로 1:1로 보여 줍니다.
-- **Windows 전용.** Win32 API 기반이라 macOS·Linux 버전은 없습니다.
+| `F11` | 전체화면 (멀티 뷰) |
+| `Esc` | 전체화면 해제 |
 
 ## 개인정보
 
-HyperDesk에는 사용 통계, 분석, 계정이 없고 개발자에게 아무것도 보내지 않습니다. 비밀번호도
-저장하지 않으며, 로그인은 원격 데스크톱·Horizon 클라이언트가 처리합니다. 인터넷에는 전혀 접속하지
-않아(업데이트는 Microsoft Store가 처리) 폐쇄망에서도 그대로 씁니다. 무엇을 읽고, 저장하고, 어디와
-통신하는지는 [PRIVACY.md](PRIVACY.md)에 정리돼 있습니다.
+사용 통계도, 계정도, 인터넷 접속도 없고 비밀번호를 저장하지 않습니다. 폐쇄망에서도 그대로 쓸 수
+있습니다. 무엇을 읽고, 저장하고, 어디와 통신하는지는 [PRIVACY.md](PRIVACY.md)에 있습니다.
 
 ## 문제 해결
 
-| 증상 | 확인할 것 |
-|---|---|
-| VM이 안 보이거나 시작·중지가 권한 오류로 실패 | 계정이 로컬 **Hyper-V Administrators** 그룹에 있어야 합니다. 대시보드에 나오는 명령을 복사해 관리자 권한으로 연 PowerShell에서 한 번 실행한 뒤 PC를 다시 시작하세요(화면 잠금이나 앱 재시작으로는 적용되지 않습니다). |
-| Hyper-V 슬롯에 "콘솔이 관리자 권한으로 열려 있다"는 안내가 뜸 | Hyper-V 관리자에서 연 콘솔은 관리자 권한이라 HyperDesk로 가져올 수 없습니다. 그 콘솔 창을 닫고 다시 연결하세요. |
-| `Alt+1`~`4`가 이유 없이 안 먹음 | 작업 관리자에 예전에 실행한 `hyperdesk.exe`가 남아 있는지 확인하세요. 남은 인스턴스가 단축키를 쥐고 있으니 종료하고 HyperDesk를 다시 실행하세요. |
-| `rdp://` 링크를 열면 "localhost에 연결할 수 없음" 화면이 뜸 | 링크가 개발용 빌드에 연결돼 있는 상태입니다. 그 빌드의 설정에서 `rdp://` 링크 등록을 해제한 뒤, 링크를 다시 열어 설치된 HyperDesk를 고르세요. |
-| 슬롯이 검은 화면으로 남음 | 슬롯의 X 버튼으로 연결을 끊고 다시 연결하세요. 계속 반복되면 [이슈](https://github.com/qetqet910/HyperDesk/issues)로 알려 주세요. |
+<details>
+<summary>VM이 안 보이거나 시작·중지가 권한 오류로 실패</summary>
+
+계정이 로컬 **Hyper-V Administrators** 그룹에 있어야 합니다. 대시보드에 나오는 명령을 복사해 관리자
+권한으로 연 PowerShell에서 한 번 실행한 뒤 PC를 다시 시작하세요. 화면 잠금이나 앱 재시작으로는
+적용되지 않습니다.
+</details>
+
+<details>
+<summary>Hyper-V 슬롯에 콘솔이 관리자 권한으로 열려 있다는 안내가 뜸</summary>
+
+Hyper-V 관리자에서 연 콘솔은 관리자 권한이라 HyperDesk로 가져올 수 없습니다. 그 콘솔 창을 닫고 다시
+연결하세요.
+</details>
+
+<details>
+<summary><code>Alt+1</code>~<code>4</code>가 안 먹음</summary>
+
+작업 관리자에 예전에 실행한 `hyperdesk.exe`가 남아 있는지 확인하세요. 남은 인스턴스가 단축키를 쥐고
+있으니 종료하고 HyperDesk를 다시 실행하세요.
+</details>
+
+<details>
+<summary><code>rdp://</code> 링크를 열면 "localhost에 연결할 수 없음" 화면이 뜸</summary>
+
+링크가 개발용 빌드에 연결돼 있습니다. 그 빌드의 설정에서 `rdp://` 링크 등록을 해제한 뒤, 링크를 다시
+열어 설치된 HyperDesk를 고르세요.
+</details>
+
+<details>
+<summary>RDP 화면이 흐림</summary>
+
+원격 데스크톱 클라이언트는 연결 중에 해상도를 바꾸지 못해서 창 크기에 맞춰 화면을 줄입니다.
+전체화면에서는 세션 해상도 그대로 보여 줍니다.
+</details>
+
+<details>
+<summary>슬롯이 검은 화면으로 남음</summary>
+
+슬롯의 X 버튼으로 연결을 끊고 다시 연결하세요. 계속 반복되면
+[이슈](https://github.com/qetqet910/HyperDesk/issues)로 알려 주세요.
+</details>
 
 ## 개발
 
-### 준비물
-
-- [Rust](https://www.rust-lang.org/tools/install) 1.80+
-- [Node.js](https://nodejs.org/) LTS
-- [WebView2 Runtime](https://developer.microsoft.com/en-us/microsoft-edge/webview2/)
-
-### 실행
+[Tauri v2](https://tauri.app/), Rust, React 19, TypeScript로 만들었습니다.
 
 ```bash
 npm install
-npm run tauri dev     # Rust 백엔드 + React (핫 리로드)
+npm run tauri dev
 ```
 
-### 그 밖의 명령
-
-```bash
-npm run build         # TypeScript 검사 + Vite 번들
-npx vitest run        # 프론트엔드 테스트
-npm run tauri build   # 배포용 빌드 (NSIS 설치 파일)
-
-cd src-tauri
-cargo test            # Rust 유닛 테스트
-cargo clippy          # Rust 린트
-```
-
-debug 빌드는 `%TEMP%\hyperdesk-swallow.log`에 진단 로그를 남깁니다. 임베드된 창이 이상하게
-굴 때 가장 먼저 볼 곳입니다.
-
-구조 설명, Win32 제약, 문제 해결 이력은 [CLAUDE.md](CLAUDE.md)에 있습니다.
-
-### 릴리즈
-
-`v*` 태그를 push하면 GitHub Actions(`.github/workflows/store-submit.yml`)가 MSIX를 빌드해
-Microsoft Store에 제출하고 GitHub 릴리즈를 만듭니다. 버전은 `package.json`,
-`src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml`, `src-tauri/hyperdesk.exe.manifest` 네 곳을
-똑같이 맞춰야 합니다.
-
-## 기술 스택
-
-- **프론트엔드:** React 19, TypeScript, Vite, 일반 CSS, Framer Motion, Recharts, dotLottie
-- **백엔드:** Tauri v2, Rust
-- **시스템:** Win32(소유 창, `SetWindowPos`, `SetWindowRgn`, 저수준 키보드 훅), Hyper-V용
-  PowerShell, RDP·Horizon 호스트 탐지용 Windows 레지스트리
+준비물, 테스트, 기여 방법은 [CONTRIBUTING.md](CONTRIBUTING.md)(영어)에 있습니다. 이슈와 PR은 한국어로 써도 됩니다.
 
 ## 라이선스
 
-[MIT](LICENSE). 사용한 오픈소스 구성요소와 라이선스는
-[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)에 있습니다.
+[MIT](LICENSE). 사용한 오픈소스 구성요소는 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)에 있습니다.
 
-HyperDesk는 Microsoft, Omnissa와 제휴 관계가 없습니다. 각 제품명은 해당
-소유자의 상표입니다.
+HyperDesk는 Microsoft, Omnissa와 제휴 관계가 없습니다. 각 제품명은 해당 소유자의 상표입니다.
